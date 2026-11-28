@@ -16,13 +16,13 @@ from pathlib import Path
 from collections.abc import AsyncGenerator
 from typing import Any, Literal, Sequence
 
+from acp.schema import TextContentBlock
+
 TurnStreamEvent = (
     tuple[Literal["text"], str]
     | tuple[Literal["done"], str]
     | tuple[Literal["session"], dict[str, Any]]
 )
-
-from acp.schema import TextContentBlock
 
 logger = logging.getLogger(__name__)
 

@@ -16,7 +16,7 @@ from acpbox.mapping import (
     chat_completion_chunk_sse_dict,
     openai_messages_to_acp_prompt_blocks,
 )
-from acpbox.schemas import CreateChatCompletionRequest, CreateChatCompletionResponse
+from acpbox.schemas import CreateChatCompletionRequest
 
 router = APIRouter(prefix="/v1/chat/completions", tags=["Chat"])
 

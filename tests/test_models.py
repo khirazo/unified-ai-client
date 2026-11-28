@@ -1,6 +1,5 @@
 """Tests for GET /v1/models and GET /v1/models/{model_id} (from agent modes)."""
 
-import pytest
 
 from acpbox.acp_stdio import AcpStdioError
 

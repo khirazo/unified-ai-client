@@ -1,9 +1,7 @@
 """Unit tests for acpbox.config."""
 
-import os
 from pathlib import Path
 
-import pytest
 
 from acpbox.config import Config, load_yaml_config
 

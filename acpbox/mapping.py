@@ -5,18 +5,6 @@ import time
 import uuid
 from typing import Any
 
-# gpt-oss (Harmony) may leak channel markers into tool titles, e.g.
-# "atlassian_confluence_search<|channel|>commentary". Strip for API summaries.
-_HARMONY_TOOL_TITLE_SUFFIX = re.compile(r"<\|channel\|>.*$", re.DOTALL)
-
-
-def sanitize_acp_tool_title(title: str | None) -> str | None:
-    """Remove Harmony <|channel|>... suffix from ACP tool titles when present."""
-    if not title or not isinstance(title, str):
-        return title
-    cleaned = _HARMONY_TOOL_TITLE_SUFFIX.sub("", title).strip()
-    return cleaned if cleaned else title
-
 from acp import text_block
 from acp.schema import TextContentBlock
 
@@ -30,6 +18,19 @@ from acpbox.schemas import (
     ResponseUsage,
     Usage,
 )
+
+# gpt-oss (Harmony) may leak channel markers into tool titles, e.g.
+# "atlassian_confluence_search<|channel|>commentary". Strip for API summaries.
+_HARMONY_TOOL_TITLE_SUFFIX = re.compile(r"<\|channel\|>.*$", re.DOTALL)
+
+
+def sanitize_acp_tool_title(title: str | None) -> str | None:
+    """Remove Harmony <|channel|>... suffix from ACP tool titles when present."""
+    if not title or not isinstance(title, str):
+        return title
+    cleaned = _HARMONY_TOOL_TITLE_SUFFIX.sub("", title).strip()
+    return cleaned if cleaned else title
+
 
 
 def _apply_metadata_model_prefix(text: str, metadata: dict[str, Any] | None) -> str:

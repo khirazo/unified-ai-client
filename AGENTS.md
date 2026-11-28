@@ -4,6 +4,8 @@ ACPBox is an OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client
 
 `CLAUDE.md` is a symlink to this file. Edit `AGENTS.md` only.
 
+If `AGENTS.local.md` exists, read it for environment-specific instructions. It is local and gitignored.
+
 ## Repository Map
 
 - `acpbox/` - the package:
@@ -36,7 +38,7 @@ cp .env.example .env
 docker compose up --build acpbox
 ```
 
-No linter or `pre-commit` is configured yet.
+Run `ruff check .` for linting. No `pre-commit` is configured yet.
 
 ## Non-Negotiables
 

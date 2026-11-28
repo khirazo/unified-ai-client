@@ -2,11 +2,10 @@
 
 import json
 import logging
-import os
 import stat
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import AsyncGenerator
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request

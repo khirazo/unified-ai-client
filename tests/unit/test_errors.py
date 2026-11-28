@@ -1,6 +1,5 @@
 """Unit tests for acpbox.errors (ACP code -> HTTP status, OpenAI error body)."""
 
-import pytest
 from fastapi import status
 
 from acpbox.errors import acp_code_to_http_status, openai_error_body

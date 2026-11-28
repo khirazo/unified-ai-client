@@ -1,8 +1,6 @@
 """Tests for POST /v1/responses, DELETE /v1/responses/{id}, GET /v1/responses/{id}."""
 
-import pytest
 
-from acpbox.acp_stdio import AcpStdioError
 
 
 def test_create_response_ok(client):

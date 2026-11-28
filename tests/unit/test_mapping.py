@@ -1,6 +1,5 @@
 """Unit tests for acpbox.mapping (OpenAI <-> ACP message conversion)."""
 
-import pytest
 
 from acp.schema import TextContentBlock
 

@@ -1,7 +1,6 @@
 """In-memory store for chat_id (session) and response_id mapping."""
 
 import uuid
-from typing import Any
 
 # chat_id (our session id) -> ACP session_id (UUID string). We use chat_id as session_id for ACP.
 # response_id -> optional chat_id for deletion mapping

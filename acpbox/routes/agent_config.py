@@ -1,7 +1,6 @@
 """API routes for managing agent permissions at runtime."""
 
 import logging
-from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field

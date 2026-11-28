@@ -9,3 +9,5 @@ config.yaml
 build/
 dist/
 .coverage
+work/
+AGENTS.local.md

@@ -68,7 +68,7 @@ User-facing documentation is `README.md` plus `docs/`. Keep it truthful in the s
    .venv/bin/pytest tests/ -v -m "not integration" --cov=acpbox --cov-report=term-missing
    ```
    All tests must pass, and coverage of the modules you touched must not drop.
-2. Linter: the repository has no linter or `pre-commit` configuration yet. If `.pre-commit-config.yaml` or a ruff config appears, run `pre-commit run -a` (or `ruff check .`) and fix the findings. Never reformat files you did not change.
+2. Run `ruff check .` and fix the findings. Never reformat files you did not change.
 3. Rules Sync (below) when any rule file changed.
 4. Only then write the report.
 

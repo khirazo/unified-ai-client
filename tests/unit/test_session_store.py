@@ -1,6 +1,5 @@
 """Unit tests for acpbox.session_store."""
 
-import pytest
 
 from acpbox import session_store
 

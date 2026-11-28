@@ -136,6 +136,7 @@ From repo root:
 ```bash
 pip install -e ".[dev]"
 pytest tests/ -v
+ruff check .
 ```
 
 ## Adding your own ACP in Docker

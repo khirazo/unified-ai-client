@@ -2,7 +2,6 @@
 
 import json
 
-import pytest
 
 from acpbox.acp_stdio import AcpStdioError
 

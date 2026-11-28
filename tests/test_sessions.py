@@ -1,6 +1,5 @@
 """Tests for DELETE /v1/sessions/{chat_id} (extension)."""
 
-import pytest
 
 
 def test_delete_session_ok(client):
