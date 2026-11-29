@@ -31,6 +31,8 @@ async def create_chat_completion(
     request: Request,
 ):
     """POST /v1/chat/completions: use per-worker ACP runner, session/prompt, return chat completion or SSE stream."""
+    if body.metadata and "model" in body.metadata:
+        raise HTTPException(status_code=400, detail=openai_error_body("metadata.model is not supported", "invalid_input"))
     prompt_blocks = openai_messages_to_acp_prompt_blocks(
         [m.model_dump() for m in body.messages],
         metadata=body.metadata,

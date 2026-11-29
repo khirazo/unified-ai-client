@@ -12,7 +12,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, Literal, Sequence
 
 import anyio
@@ -205,6 +205,7 @@ async def _request(
     params: dict[str, Any] | None,
     timeout: float = 120.0,
     updates: list[dict[str, Any]] | None = None,
+    on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Send JSON-RPC request and wait for response with same id. Raises on error or timeout."""
     req = {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}}
@@ -220,6 +221,13 @@ async def _request(
             continue
         if msg is None:
             raise AcpStdioError(f"EOF while waiting for response to {method}", "acp_eof")
+        if "method" in msg and "id" in msg:
+            if on_request is not None:
+                await on_request(msg)
+            else:
+                await _write_message(writer, {"jsonrpc": "2.0", "id": msg["id"],
+                                              "error": {"code": -32601, "message": "Method not found"}})
+            continue
         if "id" in msg and msg["id"] == msg_id:
             if "error" in msg:
                 raise _agent_error(msg["error"])
@@ -311,6 +319,14 @@ class AcpRunner:
         logger.info("ACP permission decision: policy=%s outcome=%s", self._permission_policy, outcome["outcome"])
         await _write_message(self._stdin_writer, {"jsonrpc": "2.0", "id": perm_id, "result": result})
 
+    async def _handle_agent_request(self, msg: dict[str, Any]) -> None:
+        """Answer agent requests received while waiting for an ACP response."""
+        if msg.get("method") == "session/request_permission":
+            await self._reply_permission(msg)
+        elif self._stdin_writer is not None:
+            await _write_message(self._stdin_writer, {"jsonrpc": "2.0", "id": msg["id"],
+                                                     "error": {"code": -32601, "message": "Method not found"}})
+
     async def start(self) -> None:
         """Spawn the ACP process and run initialize."""
         if self._proc is not None:
@@ -358,6 +374,7 @@ class AcpRunner:
                 "clientInfo": {"name": "acpbox", "version": "0.1.0"},
             },
             timeout=30.0,
+            on_request=self._handle_agent_request,
         )
         self._next_id += 1
         self._initialized = True
@@ -375,9 +392,11 @@ class AcpRunner:
             except (BrokenPipeError, ConnectionResetError) as exc:
                 await self._recover_interrupted()
                 raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+            finally:
+                self._active_session = None
 
     async def get_capabilities(self) -> dict[str, dict[str, Any] | None]:
-        """Discover mode, model and effort in a fresh session without changing it."""
+        """Discover mode, model and effort after applying the configured mode."""
         async with self._lock:
             try:
                 await self._restart_if_needed()
@@ -385,10 +404,13 @@ class AcpRunner:
                     raise AcpStdioError("ACP process not started")
                 await self._do_initialize()
                 result = await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/new",
-                                        {"cwd": self._workspace_dir, "mcpServers": []}, timeout=30.0)
+                                        {"cwd": self._workspace_dir, "mcpServers": []}, timeout=30.0,
+                                        on_request=self._handle_agent_request)
                 self._next_id += 1
                 if not isinstance(result.get("sessionId"), str) or not result["sessionId"]:
                     raise AcpStdioError("session/new did not return sessionId")
+                self._active_session = result["sessionId"]
+                result = await self._select_session_option(self._active_session, result, "mode", self._mode, 30.0)
                 return _parse_capabilities(result)
             except (AcpStdioError, asyncio.CancelledError):
                 await self._recover_interrupted()
@@ -396,6 +418,8 @@ class AcpRunner:
             except (BrokenPipeError, ConnectionResetError) as exc:
                 await self._recover_interrupted()
                 raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+            finally:
+                self._active_session = None
 
     async def _get_agent_models_unsafe(self) -> list[str]:
         if not self._stdin_writer or not self._stdout_reader:
@@ -408,8 +432,16 @@ class AcpRunner:
             "session/new",
             {"cwd": self._workspace_dir, "mcpServers": []},
             timeout=30.0,
+            on_request=self._handle_agent_request,
         )
         self._next_id += 1
+        session_id = new_result.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise AcpStdioError("session/new did not return sessionId")
+        self._active_session = session_id
+        if self._router_model is not None and _parse_capabilities(new_result)["model"] is not None:
+            raise AcpStdioError("Configured router conflicts with an agent model selector", "acp_router_conflict")
+        new_result = await self._select_session_option(session_id, new_result, "mode", self._mode, 30.0)
         models = _parse_capabilities(new_result)["model"]
         if self._router_model is not None:
             if models is not None:
@@ -421,6 +453,8 @@ class AcpRunner:
         self, session_id: str, state: dict[str, Any], mode_id: str | None, model_id: str | None,
         effort: str | None, timeout: float,
     ) -> None:
+        if self._router_model is not None and _parse_capabilities(state)["model"] is not None:
+            raise AcpStdioError("Configured router conflicts with an agent model selector", "acp_router_conflict")
         mode = self._mode if mode_id is None else mode_id
         state = await self._select_session_option(session_id, state, "mode", mode, timeout)
         if model_id is not None:
@@ -433,7 +467,12 @@ class AcpRunner:
             else:
                 state = await self._select_session_option(session_id, state, "model", model_id, timeout)
         selected_effort = self._default_effort if effort is None else effort
-        await self._select_session_option(session_id, state, "effort", selected_effort, timeout)
+        try:
+            await self._select_session_option(session_id, state, "effort", selected_effort, timeout)
+        except AcpStdioError as exc:
+            if effort is None and self._default_effort is not None and exc.code == "invalid_effort":
+                raise AcpStdioError("Configured default effort is unavailable", "acp_invalid_default_effort") from exc
+            raise
 
     async def _select_session_option(
         self, session_id: str, state: dict[str, Any], category: str, value: str | None, timeout: float,
@@ -444,10 +483,13 @@ class AcpRunner:
         capability = _parse_capabilities(state)[category]
         if capability is None or value not in [item["id"] for item in capability["options"]]:
             raise AcpStdioError(f"Requested {category} is unavailable", f"invalid_{category}")
+        if category == "mode" and capability.get("current") == value:
+            return state
         if capability["source"] == "legacy_modes":
             updates: list[dict[str, Any]] = []
             await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/set_mode",
-                           {"sessionId": session_id, "modeId": value}, timeout=timeout, updates=updates)
+                           {"sessionId": session_id, "modeId": value}, timeout=timeout, updates=updates,
+                           on_request=self._handle_agent_request)
             self._next_id += 1
             # Legacy mode replies do not confirm whether config options changed.
             updated_options = None
@@ -461,7 +503,7 @@ class AcpRunner:
         response = await _request(self._stdin_writer, self._stdout_reader, self._next_id,
                                   "session/set_config_option",
                                   {"sessionId": session_id, "configId": capability["config_id"], "value": value},
-                                  timeout=timeout)
+                                  timeout=timeout, on_request=self._handle_agent_request)
         self._next_id += 1
         updated = {**state, "configOptions": response.get("configOptions")}
         selected = _parse_capabilities(updated)[category]
@@ -517,6 +559,7 @@ class AcpRunner:
             "session/new",
             {"cwd": self._workspace_dir, "mcpServers": []},
             timeout=request_timeout,
+            on_request=self._handle_agent_request,
         )
         self._next_id += 1
         session_id = new_result.get("sessionId")
@@ -533,6 +576,7 @@ class AcpRunner:
                 "session/set_mode",
                 {"sessionId": session_id, "modeId": mode_id},
                 timeout=request_timeout,
+                on_request=self._handle_agent_request,
             )
             self._next_id += 1
         prompt_id = self._next_id
@@ -550,6 +594,9 @@ class AcpRunner:
             msg = await asyncio.wait_for(_read_message(self._stdout_reader), timeout=request_timeout)
             if msg is None:
                 raise AcpStdioError("EOF before session/prompt response", "acp_eof")
+            if "method" in msg and "id" in msg:
+                await self._handle_agent_request(msg)
+                continue
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
                     raise _agent_error(msg["error"])
@@ -574,9 +621,6 @@ class AcpRunner:
                             "update": update,
                         },
                     )
-                continue
-            if msg.get("method") == "session/request_permission":
-                await self._reply_permission(msg)
                 continue
             logger.debug("Ignored ACP message")
         self._next_id += 1
@@ -633,6 +677,7 @@ class AcpRunner:
             "session/new",
             {"cwd": self._workspace_dir, "mcpServers": []},
             timeout=request_timeout,
+            on_request=self._handle_agent_request,
         )
         self._next_id += 1
         session_id = new_result.get("sessionId")
@@ -649,6 +694,7 @@ class AcpRunner:
                 "session/set_mode",
                 {"sessionId": session_id, "modeId": mode_id},
                 timeout=request_timeout,
+                on_request=self._handle_agent_request,
             )
             self._next_id += 1
         prompt_id = self._next_id
@@ -664,6 +710,9 @@ class AcpRunner:
             msg = await asyncio.wait_for(_read_message(self._stdout_reader), timeout=request_timeout)
             if msg is None:
                 raise AcpStdioError("EOF before session/prompt response", "acp_eof")
+            if "method" in msg and "id" in msg:
+                await self._handle_agent_request(msg)
+                continue
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
                     raise _agent_error(msg["error"])
@@ -690,9 +739,6 @@ class AcpRunner:
                             "update": update,
                         },
                     )
-                continue
-            if msg.get("method") == "session/request_permission":
-                await self._reply_permission(msg)
                 continue
             logger.debug("Ignored ACP message")
         self._next_id += 1

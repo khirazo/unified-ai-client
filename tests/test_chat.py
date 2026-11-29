@@ -7,7 +7,57 @@ import httpx
 import pytest
 
 from acpbox.acp_stdio import AcpStdioError
-from tests.unit.test_acp_stdio import _make_runner
+from tests.unit.test_acp_stdio import _make_runner, _read_trace
+
+
+@pytest.mark.asyncio
+async def test_unavailable_configured_effort_is_gateway_error(app, tmp_path):
+    """An invalid operator default is not blamed on the client."""
+    runner, trace = _make_runner(tmp_path, router_model="router", default_effort="high")
+    await runner.start()
+    app.state.runner = runner
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/v1/chat/completions", json={
+                "model": "router", "messages": [{"role": "user", "content": "hello"}],
+            })
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "acp_invalid_default_effort"
+        assert not any(message.get("method") == "session/prompt" for message in _read_trace(trace))
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.parametrize("endpoint,stream", [("chat", False), ("chat", True), ("responses", False)])
+@pytest.mark.asyncio
+async def test_removed_model_is_rejected_before_prompt(app, tmp_path, endpoint, stream):
+    """A previously advertised model is revalidated against the next ACP session."""
+    runner, trace = _make_runner(tmp_path, "stale_model")
+    await runner.start()
+    app.state.runner = runner
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            models = await client.get("/v1/models")
+            assert [item["id"] for item in models.json()["data"]] == ["model-a"]
+            if endpoint == "chat":
+                response = await client.post("/v1/chat/completions", json={
+                    "model": "model-a", "messages": [{"role": "user", "content": "hello"}], "stream": stream,
+                })
+            else:
+                response = await client.post("/v1/responses", json={"model": "model-a", "input": "hello"})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_model"
+        assert not any(message.get("method") == "session/prompt" for message in _read_trace(trace))
+    finally:
+        await runner.stop()
+
+
+def test_chat_rejects_legacy_metadata_model(client):
+    """The legacy prompt hint cannot contradict the selected OpenAI model."""
+    response = client.post("/v1/chat/completions", json={"model": "model-a", "metadata": {"model": "other"},
+                           "messages": [{"role": "user", "content": "hello"}]})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
 
 
 @pytest.mark.asyncio

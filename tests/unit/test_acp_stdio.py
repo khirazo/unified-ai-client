@@ -81,7 +81,7 @@ for line in sys.stdin:
             continue
         session_number += 1
         config_options = []
-        if scenario in ("capabilities", "unconfirmed", "legacy_update", "foreign_update"):
+        if scenario in ("capabilities", "unconfirmed", "legacy_update", "foreign_update", "permission_during_set", "colliding_request"):
             config_options = [
                 {"id": "model-key", "category": "model", "type": "select", "name": "Model",
                  "currentValue": "model-b", "options": [
@@ -98,6 +98,18 @@ for line in sys.stdin:
                 {"id": "other", "category": "other", "type": "select", "options": [{"value": "fake"}]},
                 {"id": "invalid", "category": "model", "type": "select", "options": [{"value": 42}]},
             ]
+        if scenario == "mode_models":
+            config_options = [
+                {"id": "mode-key", "category": "mode", "type": "select", "name": "Mode",
+                 "currentValue": "ask", "options": [{"value": "ask", "name": "Ask"},
+                                                        {"value": "plan", "name": "Plan"}]},
+                {"id": "model-key", "category": "model", "type": "select", "name": "Model",
+                 "currentValue": "model-a", "options": [{"value": "model-a", "name": "Model A"}]},
+            ]
+        if scenario == "stale_model":
+            model_value = "model-a" if session_number == 1 else "model-b"
+            config_options = [{"id": "model-key", "category": "model", "type": "select", "name": "Model",
+                               "currentValue": model_value, "options": [{"value": model_value, "name": "Model"}]}]
         write(
             {
                 "jsonrpc": "2.0",
@@ -118,12 +130,25 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         config_id = message["params"]["configId"]
         value = message["params"]["value"]
+        if scenario in ("permission_during_set", "colliding_request") and config_id == "model-key":
+            permission_id = message["id"] if scenario == "colliding_request" else "set-permission"
+            write({"jsonrpc": "2.0", "id": permission_id, "method": "session/request_permission", "params": {
+                "sessionId": message["params"]["sessionId"], "toolCall": {"toolCallId": "tool-1"},
+                "options": [{"kind": "allow_once", "optionId": "grant-123", "name": "Allow"}]}})
+            trace(json.loads(next(sys.stdin)))
         if config_id == "model-key":
-            if scenario != "unconfirmed":
+            if scenario == "mode_models":
+                config_options[1]["currentValue"] = value
+            elif scenario != "unconfirmed":
                 config_options[0]["currentValue"] = value
-            config_options[1]["options"] = [{"value": "high", "name": "High"}]
+            if scenario != "mode_models":
+                config_options[1]["options"] = [{"value": "high", "name": "High"}]
         elif config_id == "effort-key":
             config_options[1]["currentValue"] = value
+        elif config_id == "mode-key":
+            config_options[0]["currentValue"] = value
+            config_options[1]["currentValue"] = "model-b"
+            config_options[1]["options"] = [{"value": "model-b", "name": "Model B"}]
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"configOptions": config_options}})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
@@ -141,7 +166,7 @@ for line in sys.stdin:
         if message["params"]["prompt"][0].get("text") == "slow":
             time.sleep(10)
             continue
-        permission_id = f"permission-{session_id}"
+        permission_id = message["id"] if scenario == "colliding_prompt" else f"permission-{session_id}"
         write(
             {
                 "jsonrpc": "2.0",
@@ -190,6 +215,106 @@ def _read_trace(trace: Path) -> list[dict]:
 
 
 class TestAcpRunner:
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_prompt_permission_id_can_match_prompt_id(self, tmp_path: Path, stream: bool):
+        """An agent request with the prompt ID receives a reply and does not end the turn."""
+        runner, trace = _make_runner(tmp_path, "colliding_prompt")
+        await runner.start()
+        try:
+            if stream:
+                result = [event async for event in runner.run_turn_stream(
+                    [{"type": "text", "text": "hello"}], request_timeout=1)]
+                assert result == [("text", "reply session-1"), ("done", "end_turn")]
+            else:
+                result = await runner.run_turn([{"type": "text", "text": "hello"}], request_timeout=1)
+                assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        messages = _read_trace(trace)
+        prompt = next(m for m in messages if m.get("method") == "session/prompt")
+        reply = next(m for m in messages if m.get("id") == prompt["id"] and "result" in m)
+        assert reply["result"] == {"outcome": {"outcome": "cancelled"}}
+    @pytest.mark.asyncio
+    async def test_permission_request_id_can_match_client_request_id(self, tmp_path: Path):
+        """Bidirectional JSON-RPC request IDs do not make an agent request look like a response."""
+        runner, trace = _make_runner(tmp_path, "colliding_request")
+        await runner.start()
+        try:
+            result = await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a",
+                                           request_timeout=0.5)
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        messages = _read_trace(trace)
+        setter = next(message for message in messages if message.get("method") == "session/set_config_option")
+        reply = next(message for message in messages if message.get("id") == setter["id"] and "result" in message)
+        assert reply["result"] == {"outcome": {"outcome": "cancelled"}}
+    @pytest.mark.parametrize("policy,expected", [
+        ("deny", {"outcome": "cancelled"}),
+        ("allow_once", {"outcome": "selected", "optionId": "grant-123"}),
+    ])
+    @pytest.mark.asyncio
+    async def test_permission_during_model_selection_is_answered(self, tmp_path: Path, policy: str, expected: dict):
+        """Permission requests while setting a model receive the configured ACP outcome."""
+        runner, trace = _make_runner(tmp_path, "permission_during_set", permission_policy=policy)
+        await runner.start()
+        try:
+            result = await runner.run_turn([{"type": "text", "text": "hello"}],
+                                           model_id="model-a", request_timeout=0.5)
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        reply = next(m for m in _read_trace(trace) if m.get("id") == "set-permission")
+        assert reply["result"] == {"outcome": expected}
+        RequestPermissionResponse.model_validate(reply["result"])
+    @pytest.mark.asyncio
+    async def test_capabilities_reflect_configured_mode(self, tmp_path: Path):
+        """Capabilities reflect options available in the gateway-selected mode."""
+        runner, _ = _make_runner(tmp_path, "mode_models", mode="plan")
+        await runner.start()
+        try:
+            capabilities = await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert capabilities["mode"]["current"] == "plan"
+        assert [item["id"] for item in capabilities["model"]["options"]] == ["model-b"]
+    @pytest.mark.asyncio
+    async def test_router_alias_cannot_hide_selector_after_legacy_mode_change(self, tmp_path: Path):
+        """A stale option state cannot make a selectable model look like a router."""
+        runner, trace = _make_runner(tmp_path, "capabilities", mode="ask", router_model="bob-auto")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="router"):
+                await runner.run_turn([{"type": "text", "text": "hello"}], model_id="bob-auto")
+        finally:
+            await runner.stop()
+        assert not any(m.get("method") == "session/prompt" for m in _read_trace(trace))
+    @pytest.mark.asyncio
+    async def test_models_reflect_configured_mode(self, tmp_path: Path):
+        """Discovery advertises the models available after the configured mode is applied."""
+        runner, trace = _make_runner(tmp_path, "mode_models", mode="plan")
+        await runner.start()
+        try:
+            assert await runner.get_agent_models() == ["model-b"]
+        finally:
+            await runner.stop()
+        assert any(m.get("method") == "session/set_config_option" and
+                   m["params"]["value"] == "plan" for m in _read_trace(trace))
+
+    @pytest.mark.asyncio
+    async def test_turn_selects_model_after_configured_mode(self, tmp_path: Path):
+        """A model available only after changing mode can be selected for a turn."""
+        runner, trace = _make_runner(tmp_path, "mode_models", mode="plan")
+        await runner.start()
+        try:
+            result = await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-b")
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        methods = [m["method"] for m in _read_trace(trace) if m.get("method")]
+        assert methods == ["initialize", "session/new", "session/set_config_option",
+                           "session/set_config_option", "session/prompt"]
     @pytest.mark.asyncio
     async def test_router_alias_is_advertised_and_does_not_select_llm(self, tmp_path: Path):
         """An explicitly configured router alias uses the agent's routed model."""

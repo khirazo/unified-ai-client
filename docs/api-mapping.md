@@ -13,7 +13,11 @@ The list of models comes from the ACP session's model configuration option, or a
 | `GET /v1/models` | Worker agent -> `session/new` | Returns advertised model IDs or the configured router ID. 503 if agent fails. |
 | `GET /v1/models/{model}` | Same | Returns the model if advertised; otherwise 404. |
 
-`GET /v1/agent/capabilities` reports agent-advertised mode, model and effort options and current values. Chat uses `reasoning_effort`; Responses uses `reasoning.effort`. `reasoning.mode` is not supported. This replaces the earlier behavior where `model` selected an ACP mode.
+`GET /v1/agent/capabilities` creates a fresh session, applies the gateway-configured mode if present, and reports the resulting agent-advertised mode, model and effort options and current values. Chat uses `reasoning_effort`; Responses uses `reasoning.effort`. `reasoning.mode` is not supported. This replaces the earlier behavior where `model` selected an ACP mode.
+
+Selections are checked against each turn's ACP session; an explicitly unavailable model or effort produces a 400 `invalid_model` or `invalid_effort` before prompting. If a configured default effort is unavailable, the gateway returns 503 `acp_invalid_default_effort` instead. Capability data is a snapshot and can differ between sessions.
+
+The former `metadata.model` prompt hint is rejected with `invalid_input`; use the request's `model` field instead.
 
 ## Chat Completions (stateless)
 

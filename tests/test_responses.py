@@ -87,3 +87,11 @@ def test_responses_passes_model_and_reasoning_effort(client, monkeypatch):
     assert response.status_code == 200
     assert seen["model_id"] == "model-a"
     assert seen["effort"] == "high"
+
+
+def test_responses_rejects_legacy_metadata_model(client):
+    """The legacy prompt hint cannot contradict the selected OpenAI model."""
+    response = client.post("/v1/responses", json={"model": "model-a", "metadata": {"model": "other"},
+                                                  "input": "hello"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
