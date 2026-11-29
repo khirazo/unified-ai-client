@@ -16,6 +16,8 @@ The launchers require a configuration file, set `ACPBOX_CONFIG_PATH` to its abso
 
 For a shared Windows and WSL checkout, use separate checkouts or set a different `UV_PROJECT_ENVIRONMENT` on each platform. Do not reuse a Windows virtual environment from WSL or the reverse. If an existing environment is incompatible, stop ACPBox and remove only that platform's environment directory, then rerun the launcher with `uv`.
 
+See [agent and platform compatibility](agent-compatibility.md) for CI coverage and the current IBM Bob compatibility evidence.
+
 ## Docker image (acpbox only)
 Build from the repository root:
 

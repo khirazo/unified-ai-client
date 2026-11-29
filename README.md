@@ -46,6 +46,8 @@ The package is on [PyPI](https://pypi.org/project/acpbox/). That installs the **
 
 ACPBox currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
+Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). A configured CI matrix is not evidence until its jobs have passed.
+
 **pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/EvilFreelancer/acpbox/blob/main/config.example.yaml)).
 
 ```bash
