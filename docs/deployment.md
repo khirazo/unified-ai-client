@@ -29,6 +29,8 @@ docker run --rm -e AGENTS=opencode,codex acpbox
 
 With Docker Compose, set `AGENTS` in `.env` to install missing agent binaries at container startup. At **runtime**, set `ACPBOX_ACP_COMMAND` to match, e.g. `["opencode","acp"]`, `["agent","acp"]`, `["claude-agent-acp"]`, or `["codex-acp"]`, and provide credentials as required by each agent.
 
+ACP permission requests default to `deny`. Set `ACPBOX_ACP_PERMISSION_POLICY=allow_once` only when automatic one-time approval is intended. Agent flags such as `--auto-approve` can bypass permission prompts and are unsafe for general gateway use; ACPBox does not add them.
+
 If `AGENTS` is empty, the image contains only the Python **acpbox** package and its system dependencies; install an agent in a derived image, set `AGENTS`, or bind-mount a binary.
 
 The Dockerfile runs **`pip install .`** (includes **uvicorn**), copies the repository, and sets **CMD** to **`acpbox`**, which calls **`uvicorn`** from **`acpbox.main.run`**. Override config with `ACPBOX_CONFIG_PATH` or env vars. **One ACP process per worker** - set **`ACPBOX_GATEWAY_WORKERS`** (or **`gateway.workers`** in YAML) for N parallel ACP processes.

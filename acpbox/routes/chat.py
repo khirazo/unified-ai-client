@@ -57,7 +57,7 @@ async def create_chat_completion(
     except AcpStdioError as e:
         raise HTTPException(
             status_code=503,
-            detail=openai_error_body(str(e), "server_error"),
+            detail=openai_error_body(str(e), e.code),
         ) from e
     return acp_aggregated_text_to_chat_completion(
         text,
@@ -87,10 +87,14 @@ async def _chat_completion_stream(
     except StopAsyncIteration:
         first_evt = None
     except AcpStdioError as e:
+        await aiter.aclose()
         raise HTTPException(
             status_code=503,
-            detail=openai_error_body(str(e), "server_error"),
+            detail=openai_error_body(str(e), e.code),
         ) from e
+    except BaseException:
+        await aiter.aclose()
+        raise
 
     async def sse_body():
         role_sent = False
@@ -185,8 +189,15 @@ async def _chat_completion_stream(
                 yield "data: [DONE]\n\n"
                 return
 
+    async def closing_sse_body():
+        try:
+            async for chunk in sse_body():
+                yield chunk
+        finally:
+            await aiter.aclose()
+
     return StreamingResponse(
-        sse_body(),
+        closing_sse_body(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

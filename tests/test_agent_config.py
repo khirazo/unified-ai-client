@@ -3,6 +3,7 @@
 import json
 import logging
 import stat
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
@@ -336,6 +337,7 @@ class TestWritability:
         finally:
             cfg.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod does not restrict directory writes")
     def test_not_writable_readonly_parent(self, tmp_path: Path):
         ro_dir = tmp_path / "readonly"
         ro_dir.mkdir()
@@ -636,6 +638,7 @@ class TestWritabilityAPI:
         d = oc_client.get("/v1/agent/permissions").json()
         assert d["writable"] is True
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod does not restrict directory writes")
     def test_info_writable_false_readonly_dir(self, tmp_path: Path):
         ro_dir = tmp_path / "ro"
         ro_dir.mkdir()
@@ -648,6 +651,7 @@ class TestWritabilityAPI:
         finally:
             ro_dir.chmod(stat.S_IRWXU)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod does not restrict directory writes")
     def test_put_blocked_readonly_dir(self, tmp_path: Path):
         ro_dir = tmp_path / "ro"
         ro_dir.mkdir()

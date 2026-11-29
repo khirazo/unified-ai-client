@@ -1,9 +1,53 @@
 """Tests for POST /v1/chat/completions (stateless) via mocked per-worker runner."""
 
+import asyncio
 import json
 
+import httpx
+import pytest
 
 from acpbox.acp_stdio import AcpStdioError
+from tests.unit.test_acp_stdio import _make_runner
+
+
+@pytest.mark.asyncio
+async def test_stream_disconnect_releases_runner_for_next_http_request(app, tmp_path):
+    """An ASGI client disconnect closes the interrupted turn and releases the worker."""
+    runner, _ = _make_runner(tmp_path, "stream_delay")
+    await runner.start()
+    app.state.runner = runner
+    original_process = runner._proc
+    events = asyncio.Queue()
+    body = json.dumps({"model": "ask", "messages": [{"role": "user", "content": "hello"}], "stream": True})
+    await events.put({"type": "http.request", "body": body.encode(), "more_body": False})
+    sent = []
+
+    async def receive():
+        return await events.get()
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and b"reply session-1" in message.get("body", b""):
+            await events.put({"type": "http.disconnect"})
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1", "method": "POST", "scheme": "http",
+        "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+        "query_string": b"", "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 12345), "server": ("test", 80), "root_path": "",
+    }
+    try:
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        assert any(m["type"] == "http.response.start" and m["status"] == 200 for m in sent)
+        assert original_process.returncode is not None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await asyncio.wait_for(client.get("/v1/models"), 5)
+        assert response.status_code == 200
+        assert [model["id"] for model in response.json()["data"]] == ["ask", "plan"]
+        assert runner._proc is not original_process
+    finally:
+        await runner.stop()
 
 
 def test_chat_completion_ok(client):

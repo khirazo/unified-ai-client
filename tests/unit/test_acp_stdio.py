@@ -1,10 +1,12 @@
 """Contract tests for the ACP stdio transport using a fake subprocess."""
 
+import asyncio
 import json
 import sys
 from pathlib import Path
 
 import pytest
+from acp.schema import RequestPermissionResponse
 
 from acpbox.acp_stdio import AcpRunner, AcpStdioError, _resolve_command
 
@@ -42,6 +44,7 @@ _FAKE_AGENT = '''
 import json
 import os
 import sys
+import time
 
 
 trace_path = os.environ.get("FAKE_ACP_TRACE")
@@ -64,6 +67,10 @@ for line in sys.stdin:
     trace(message)
     method = message.get("method")
     if method == "initialize":
+        if scenario == "startup_fail" and not os.path.exists(trace_path + ".failed"):
+            open(trace_path + ".failed", "w").close()
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "private"}})
+            continue
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"agentInfo": {"name": "fake"}}})
     elif method == "session/new":
         if scenario == "malformed":
@@ -84,13 +91,25 @@ for line in sys.stdin:
         write({"jsonrpc": "2.0", "id": message["id"], "result": {}})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
+        if scenario == "stderr_flood":
+            sys.stderr.write("secret-token" + "x" * 200000 + "\\n")
+            sys.stderr.flush()
+        if message["params"]["prompt"][0].get("text") == "exit":
+            sys.exit(1)
+        if scenario == "agent_error":
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "secret-token"}})
+            continue
+        if message["params"]["prompt"][0].get("text") == "slow":
+            time.sleep(10)
+            continue
         permission_id = f"permission-{session_id}"
         write(
             {
                 "jsonrpc": "2.0",
                 "id": permission_id,
                 "method": "session/request_permission",
-                "params": {"sessionId": session_id},
+                "params": {"sessionId": session_id, "toolCall": {"toolCallId": "tool-1"},
+                           "options": [] if scenario == "no_allow" else [{"kind": "allow_once", "optionId": "grant-123", "name": "Allow"}]},
             }
         )
         permission_reply = json.loads(next(sys.stdin))
@@ -108,11 +127,13 @@ for line in sys.stdin:
                 },
             }
         )
+        if scenario == "stream_delay":
+            time.sleep(10)
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
 '''
 
 
-def _make_runner(tmp_path: Path, scenario: str = "normal") -> tuple[AcpRunner, Path]:
+def _make_runner(tmp_path: Path, scenario: str = "normal", **kwargs) -> tuple[AcpRunner, Path]:
     script = tmp_path / "fake_acp_agent.py"
     trace = tmp_path / "trace.jsonl"
     script.write_text(_FAKE_AGENT, encoding="utf-8")
@@ -120,6 +141,7 @@ def _make_runner(tmp_path: Path, scenario: str = "normal") -> tuple[AcpRunner, P
         [sys.executable, str(script), scenario],
         {"FAKE_ACP_TRACE": str(trace)},
         str(tmp_path),
+        **kwargs,
     )
     return runner, trace
 
@@ -130,9 +152,98 @@ def _read_trace(trace: Path) -> list[dict]:
 
 class TestAcpRunner:
     @pytest.mark.asyncio
+    async def test_pipe_drains_large_stderr_without_exposing_content(self, tmp_path: Path, capsys):
+        runner, _ = _make_runner(tmp_path, "stderr_flood", stderr_mode="pipe")
+        await runner.start()
+        try:
+            result = await asyncio.wait_for(runner.run_turn([{"type": "text", "text": "test"}]), 5)
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        captured = capsys.readouterr()
+        assert "secret-token" not in captured.err + captured.out
+    @pytest.mark.asyncio
+    async def test_failed_initialize_can_be_retried(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path, "startup_fail")
+        try:
+            with pytest.raises(AcpStdioError):
+                await runner.start()
+            await runner.start()
+            assert len([m for m in _read_trace(trace) if m.get("method") == "initialize"]) == 2
+            assert await runner.get_agent_models() == ["ask", "plan"]
+        finally:
+            await runner.stop()
+
+    @pytest.mark.asyncio
+    async def test_child_exit_recovers_for_next_turn(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as exc:
+                await runner.run_turn([{"type": "text", "text": "exit"}])
+            assert exc.value.code == "acp_eof"
+            assert (await runner.run_turn([{"type": "text", "text": "next"}]))[0] == "reply session-1"
+        finally:
+            await runner.stop()
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_agent_error_is_sanitized(self, tmp_path: Path, stream: bool):
+        runner, _ = _make_runner(tmp_path, "agent_error")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as exc:
+                if stream:
+                    _ = [event async for event in runner.run_turn_stream([{"type": "text", "text": "test"}])]
+                else:
+                    await runner.run_turn([{"type": "text", "text": "test"}])
+            assert "secret-token" not in str(exc.value)
+            assert exc.value.code == "acp_agent_error"
+        finally:
+            await runner.stop()
+    @pytest.mark.asyncio
+    async def test_closing_stream_releases_runner_for_next_turn(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path, "stream_delay")
+        await runner.start()
+        try:
+            stream = runner.run_turn_stream([{"type": "text", "text": "test"}])
+            assert (await anext(stream))[0] == "text"
+            await stream.aclose()
+            assert await asyncio.wait_for(runner.get_agent_models(), 5) == ["ask", "plan"]
+        finally:
+            await runner.stop()
+    @pytest.mark.asyncio
+    async def test_timeout_restarts_runner_for_next_turn(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="timeout"):
+                await runner.run_turn([{"type": "text", "text": "slow"}], request_timeout=0.3)
+            result = await asyncio.wait_for(runner.run_turn([{"type": "text", "text": "next"}]), 5)
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+
+    @pytest.mark.asyncio
+    async def test_cancelled_turn_restarts_runner_for_next_turn(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            task = asyncio.create_task(runner.run_turn([{"type": "text", "text": "slow"}]))
+            for _ in range(100):
+                if trace.exists() and any(m.get("method") == "session/prompt" for m in _read_trace(trace)):
+                    break
+                await asyncio.sleep(0.02)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            result = await asyncio.wait_for(runner.run_turn([{"type": "text", "text": "next"}]), 5)
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+    @pytest.mark.asyncio
     async def test_runner_uses_modes_and_allows_permissions_for_repeated_turns(self, tmp_path: Path):
         """The runner selects the requested mode and handles permissions on every new session."""
-        runner, trace = _make_runner(tmp_path)
+        runner, trace = _make_runner(tmp_path, permission_policy="allow_once")
         await runner.start()
         try:
             assert await runner.get_agent_models() == ["ask", "plan"]
@@ -145,12 +256,12 @@ class TestAcpRunner:
         assert second[:2] == ("reply session-3", "end_turn")
         messages = _read_trace(trace)
         assert [message["params"]["modeId"] for message in messages if message.get("method") == "session/set_mode"] == ["ask", "ask"]
-        assert [message["result"] for message in messages if isinstance(message.get("id"), str) and message["id"].startswith("permission-")] == [{"outcome": "allow_once"}] * 2
+        assert [message["result"] for message in messages if isinstance(message.get("id"), str) and message["id"].startswith("permission-")] == [{"outcome": {"outcome": "selected", "optionId": "grant-123"}}] * 2
 
     @pytest.mark.asyncio
     async def test_runner_streams_text_and_allows_permission(self, tmp_path: Path):
         """Streaming returns agent text while answering a permission request."""
-        runner, trace = _make_runner(tmp_path)
+        runner, trace = _make_runner(tmp_path, permission_policy="allow_once")
         await runner.start()
         try:
             events = [event async for event in runner.run_turn_stream([{"type": "text", "text": "stream"}], mode_id="plan")]
@@ -158,7 +269,35 @@ class TestAcpRunner:
             await runner.stop()
 
         assert events == [("text", "reply session-1"), ("done", "end_turn")]
-        assert {"outcome": "allow_once"} in [message.get("result") for message in _read_trace(trace)]
+        assert {"outcome": {"outcome": "selected", "optionId": "grant-123"}} in [message.get("result") for message in _read_trace(trace)]
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_default_policy_denies_permission(self, tmp_path: Path, stream: bool):
+        runner, trace = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            if stream:
+                _ = [event async for event in runner.run_turn_stream([{"type": "text", "text": "test"}])]
+            else:
+                await runner.run_turn([{"type": "text", "text": "test"}])
+        finally:
+            await runner.stop()
+        result = next(m["result"] for m in _read_trace(trace) if str(m.get("id", "")).startswith("permission-"))
+        assert result == {"outcome": {"outcome": "cancelled"}}
+        RequestPermissionResponse.model_validate(result)
+
+    @pytest.mark.asyncio
+    async def test_allow_once_without_an_offered_option_cancels(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path, "no_allow", permission_policy="allow_once")
+        await runner.start()
+        try:
+            await runner.run_turn([{"type": "text", "text": "test"}])
+        finally:
+            await runner.stop()
+        result = next(m["result"] for m in _read_trace(trace) if str(m.get("id", "")).startswith("permission-"))
+        assert result == {"outcome": {"outcome": "cancelled"}}
+        RequestPermissionResponse.model_validate(result)
 
     @pytest.mark.asyncio
     async def test_runner_wraps_malformed_agent_message_as_transport_error(self, tmp_path: Path):

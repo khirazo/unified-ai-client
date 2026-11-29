@@ -2,8 +2,29 @@
 
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
 
 from acpbox.config import Config, load_yaml_config
+
+
+def test_permission_policy_defaults_to_deny(monkeypatch):
+    monkeypatch.delenv("ACPBOX_ACP_PERMISSION_POLICY", raising=False)
+    monkeypatch.delenv("ACP_PERMISSION_POLICY", raising=False)
+    assert Config.load().acp.permission_policy == "deny"
+
+
+def test_permission_policy_environment_overrides_yaml(monkeypatch, tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("acp:\n  permission_policy: deny\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_ACP_PERMISSION_POLICY", "allow_once")
+    assert Config.load(path).acp.permission_policy == "allow_once"
+
+
+def test_permission_policy_rejects_invalid_value(monkeypatch):
+    monkeypatch.setenv("ACPBOX_ACP_PERMISSION_POLICY", "allow_always")
+    with pytest.raises(ValidationError):
+        Config.load()
 
 
 def test_load_yaml_config_missing_file():

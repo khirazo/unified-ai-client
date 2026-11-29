@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         workspace=config.acp.workspace,
         stderr_mode=config.acp.stderr,
         stderr_pipe_split=config.acp.stderr_pipe_split,
+        permission_policy=config.acp.permission_policy,
     )
     try:
         await runner.start()

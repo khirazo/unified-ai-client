@@ -25,10 +25,13 @@ gateway:
 | `command` | list of strings | `["opencode", "acp"]` | Command to start the ACP agent (subprocess argv). Used for every request (including `GET /v1/models`); communication is over stdio. |
 | `env` | map string -> string | `{}` | Extra environment variables for the ACP process. Merged over current env. |
 | `workspace` | string | `./workspace` | Project directory for ACP `session/new` as `cwd` (resolved to absolute). Override with **`ACPBOX_ACP_WORKSPACE`**. Docker default `/workspace` (see Dockerfile). |
+| `permission_policy` | `deny` or `allow_once` | `deny` | Policy for ACP permission requests. `allow_once` automatically selects an offered one-time approval; if unavailable, the request is cancelled. Env: `ACPBOX_ACP_PERMISSION_POLICY`. |
 
 **Models:** The list of "models" in `GET /v1/models` is **not** configured here. The gateway gets it from the agent: it spawns the agent, calls `initialize` and `session/new`, and uses `modes.availableModes[].id` (e.g. OpenCode returns `plan`, `build`) as the model list.
 
 **Agent config:** The gateway detects the agent type from `acp.command` and manages its native config file for runtime permission changes via `/v1/agent/*` endpoints. The config file location depends on the agent type and `acp.workspace`. See [api-mapping.md](api-mapping.md) for details.
+
+`acp.stderr: pipe` drains and discards agent stderr, including long lines. This changes earlier behavior that forwarded the contents; `stderr_pipe_split` is retained for compatibility but has no effect. `inherit` forwards raw stderr and can expose sensitive data to logs.
 
 ### `gateway`
 
@@ -47,6 +50,7 @@ gateway:
 | `ACPBOX_ACP_COMMAND` | acp | JSON array of strings, e.g. `["opencode", "acp"]`. If empty or unset, the gateway starts without an agent. |
 | `ACPBOX_ACP_ENV` | acp | JSON object for extra env. |
 | `ACPBOX_ACP_WORKSPACE` | acp | Project directory for ACP `session/new` cwd. Default `./workspace`; Docker image and compose use `/workspace`. |
+| `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
 | `ACPBOX_GATEWAY_HOST` | gateway | Host to bind. |
 | `ACPBOX_GATEWAY_PORT` | gateway | Port. |
 | `ACPBOX_GATEWAY_WORKERS` | gateway | Uvicorn worker process count. |

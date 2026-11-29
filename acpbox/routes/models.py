@@ -23,7 +23,7 @@ async def list_models(request: Request) -> ListModelsResponse:
         logger.warning("Failed to get models from ACP agent: %s", e)
         raise HTTPException(
             status_code=503,
-            detail=openai_error_body(str(e), "server_error"),
+            detail=openai_error_body(str(e), e.code),
         ) from e
     created = int(time.time())
     return ListModelsResponse(
@@ -44,7 +44,7 @@ async def get_model(model_id: str, request: Request) -> ModelObject:
         logger.warning("Failed to get models from ACP agent: %s", e)
         raise HTTPException(
             status_code=503,
-            detail=openai_error_body(str(e), "server_error"),
+            detail=openai_error_body(str(e), e.code),
         ) from e
     if model_id not in models_list:
         raise HTTPException(

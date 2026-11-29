@@ -44,6 +44,8 @@ sequenceDiagram
 
 The package is on [PyPI](https://pypi.org/project/acpbox/). That installs the **`acpbox`** CLI (uvicorn-driven server, see `pyproject.toml`).
 
+ACPBox currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
+
 **pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/EvilFreelancer/acpbox/blob/main/config.example.yaml)).
 
 ```bash
@@ -103,6 +105,10 @@ Or with Docker Compose (reads `.env` and runs the **`acpbox`** service). Set **`
 4. **Use** – Point any OpenAI client at `http://localhost:8080/v1` (or your host/port). List models, call chat completions or responses; the gateway translates to ACP and back.
 
 ## Agent permissions management
+
+ACP permission requests are denied by default. This changes the previous automatic approval behavior for existing deployments: set `acp.permission_policy: allow_once` or `ACPBOX_ACP_PERMISSION_POLICY=allow_once` only when automatic one-time approval is intended. This policy applies to all agents and is separate from `/v1/agent/*` native configuration. Interactive approval is not supported. ACPBox never adds `--auto-approve`; configuring that agent flag is unsafe for general gateway use and can bypass permission prompts.
+
+Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
 The gateway detects the agent type from `acp.command` and exposes endpoints to manage its permissions at runtime. Supported agents:
 

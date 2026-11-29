@@ -8,6 +8,7 @@ acp:
     - acp
   env: {}
   workspace: "./workspace"
+  permission_policy: deny
 
 gateway:
   host: "0.0.0.0"

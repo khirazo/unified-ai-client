@@ -52,7 +52,7 @@ async def create_response(body: CreateResponseRequest, request: Request) -> Crea
     except AcpStdioError as e:
         raise HTTPException(
             status_code=503,
-            detail=openai_error_body(str(e), "server_error"),
+            detail=openai_error_body(str(e), e.code),
         ) from e
     response_id = new_response_id()
     register_response(response_id, chat_id)

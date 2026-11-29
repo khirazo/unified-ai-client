@@ -53,15 +53,19 @@ class AcpConfig(BaseModel):
         default="inherit",
         description=(
             "Child process stderr: inherit (same as gateway, typical Docker stderr), "
-            "pipe (read and forward to container streams), devnull (discard). Env: ACPBOX_ACP_STDERR."
+            "pipe (drain and discard), devnull (discard). Env: ACPBOX_ACP_STDERR."
         ),
     )
     stderr_pipe_split: bool = Field(
         default=False,
         description=(
-            "Only when stderr is pipe: send error-like lines to process stderr, other lines to stdout. "
+            "Deprecated; pipe mode discards stderr regardless of this setting. "
             "Env: ACPBOX_ACP_STDERR_PIPE_SPLIT (1/true/yes)."
         ),
+    )
+    permission_policy: Literal["deny", "allow_once"] = Field(
+        default="deny",
+        description="ACP permission request policy. Env: ACPBOX_ACP_PERMISSION_POLICY.",
     )
 
 
@@ -116,6 +120,9 @@ class Config(BaseModel):
             return None
 
         # ACP overrides
+        permission_policy = _env_get("ACPBOX_ACP_PERMISSION_POLICY", "ACP_PERMISSION_POLICY")
+        if permission_policy is not None:
+            acp_data["permission_policy"] = permission_policy.strip().lower()
         acp_command_raw = _env_get("ACPBOX_ACP_COMMAND", "ACP_COMMAND")
         if acp_command_raw is not None:
             if acp_command_raw.strip():

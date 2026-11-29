@@ -10,14 +10,13 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shutil
-import sys
 from pathlib import Path
 from collections.abc import AsyncGenerator
 from typing import Any, Literal, Sequence
 
-from acp.schema import TextContentBlock
+import anyio
+from acp.schema import RequestPermissionResponse, TextContentBlock
 
 TurnStreamEvent = (
     tuple[Literal["text"], str]
@@ -35,6 +34,10 @@ _MAX_JSON_LINE = 32 * 1024 * 1024
 
 class AcpStdioError(Exception):
     """Raised when ACP stdio handshake or call fails."""
+
+    def __init__(self, message: str, code: str = "server_error") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 async def _write_message(stream: asyncio.StreamWriter, obj: dict[str, Any]) -> None:
@@ -61,16 +64,10 @@ async def _read_message(stream: asyncio.StreamReader) -> dict[str, Any] | None:
     try:
         message = json.loads(line.decode("utf-8").strip())
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise AcpStdioError("Invalid JSON-RPC message from ACP agent") from exc
+        raise AcpStdioError("Invalid JSON-RPC message from ACP agent", "acp_invalid_message") from exc
     if not isinstance(message, dict):
-        raise AcpStdioError("Invalid JSON-RPC message from ACP agent")
+        raise AcpStdioError("Invalid JSON-RPC message from ACP agent", "acp_invalid_message")
     return message
-
-
-# Heuristic for stderr_pipe_split: route these to process stderr, rest to stdout.
-_STDERR_LINE_ERROR_HINT = re.compile(
-    r"(?i)(error|exception|traceback|fatal|panic|failed\b|errno|warn(ing)?\b)"
-)
 
 
 async def _drain_stderr(
@@ -78,35 +75,14 @@ async def _drain_stderr(
     *,
     pipe_split: bool = False,
 ) -> None:
-    """
-    Read child stderr until EOF. Required when stderr=PIPE (otherwise the pipe buffer fills).
-
-    Forwards lines to the gateway process streams so Docker shows them on stdout/stderr:
-    - pipe_split False: all lines to sys.stderr
-    - pipe_split True: error-like lines to sys.stderr, others to sys.stdout
-    """
+    """Drain and discard untrusted stderr without buffering unbounded lines."""
     try:
-        while True:
-            line = await stream.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", errors="replace").rstrip()
-            if not text:
-                continue
-            if pipe_split:
-                if _STDERR_LINE_ERROR_HINT.search(text):
-                    sys.stderr.write(text + "\n")
-                    sys.stderr.flush()
-                else:
-                    sys.stdout.write(text + "\n")
-                    sys.stdout.flush()
-            else:
-                sys.stderr.write(text + "\n")
-                sys.stderr.flush()
+        while await stream.read(65536):
+            pass
     except asyncio.CancelledError:
         raise
-    except Exception as e:
-        logger.debug("ACP stderr drain stopped: %s", e)
+    except Exception:
+        logger.warning("ACP stderr drain stopped")
 
 
 def _subprocess_stderr_arg(mode: str) -> int | None:
@@ -161,19 +137,16 @@ async def _request(
     while True:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
-            raise AcpStdioError(f"Timeout waiting for response to {method}")
+            raise AcpStdioError(f"Timeout waiting for response to {method}", "acp_timeout")
         try:
             msg = await asyncio.wait_for(_read_message(reader), timeout=min(remaining, 60.0))
         except asyncio.TimeoutError:
             continue
         if msg is None:
-            raise AcpStdioError(f"EOF while waiting for response to {method}")
+            raise AcpStdioError(f"EOF while waiting for response to {method}", "acp_eof")
         if "id" in msg and msg["id"] == msg_id:
             if "error" in msg:
-                err = msg["error"]
-                raise AcpStdioError(
-                    err.get("message", "Unknown error") or f"code={err.get('code')}"
-                )
+                raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
             return msg.get("result") or {}
         if "method" in msg:
             logger.debug("Unexpected notification while waiting for response: %s", msg.get("method"))
@@ -194,7 +167,11 @@ class AcpRunner:
         *,
         stderr_mode: Literal["inherit", "pipe", "devnull"] = "inherit",
         stderr_pipe_split: bool = False,
+        permission_policy: Literal["deny", "allow_once"] = "deny",
     ) -> None:
+        if permission_policy not in ("deny", "allow_once"):
+            raise ValueError("Invalid ACP permission policy")
+        self._permission_policy = permission_policy
         self._command = command
         self._env = dict(os.environ) | env
         self._workspace_dir = _resolved_workspace_dir(workspace)
@@ -207,27 +184,68 @@ class AcpRunner:
         self._initialized = False
         self._lock = asyncio.Lock()
         self._stderr_drain_task: asyncio.Task[None] | None = None
+        self._active_session: str | None = None
+        self._needs_restart = False
+
+    async def _recover_interrupted(self) -> None:
+        """Cancel the session and discard the process whose stream may be out of sync."""
+        with anyio.CancelScope(shield=True):
+            if self._active_session and self._stdin_writer:
+                try:
+                    await asyncio.wait_for(_write_message(self._stdin_writer, {
+                        "jsonrpc": "2.0", "method": "session/cancel",
+                        "params": {"sessionId": self._active_session},
+                    }), timeout=1.0)
+                except (OSError, RuntimeError, asyncio.TimeoutError):
+                    pass
+            self._active_session = None
+            await self.stop()
+            self._needs_restart = True
+
+    async def _restart_if_needed(self) -> None:
+        if self._needs_restart:
+            await self.start()
+            self._needs_restart = False
+
+    async def _reply_permission(self, msg: dict[str, Any]) -> None:
+        """Respond to a permission request without logging tool arguments."""
+        perm_id = msg.get("id")
+        if perm_id is None or self._stdin_writer is None:
+            return
+        outcome: dict[str, str] = {"outcome": "cancelled"}
+        params = msg.get("params")
+        options = params.get("options", []) if isinstance(params, dict) else []
+        if self._permission_policy == "allow_once" and isinstance(options, list):
+            for option in options:
+                if (isinstance(option, dict) and option.get("kind") == "allow_once"
+                        and isinstance(option.get("optionId"), str) and option["optionId"]):
+                    outcome = {"outcome": "selected", "optionId": option["optionId"]}
+                    break
+        result = RequestPermissionResponse.model_validate({"outcome": outcome}).model_dump(
+            by_alias=True, exclude_none=True
+        )
+        logger.info("ACP permission decision: policy=%s outcome=%s", self._permission_policy, outcome["outcome"])
+        await _write_message(self._stdin_writer, {"jsonrpc": "2.0", "id": perm_id, "result": result})
 
     async def start(self) -> None:
         """Spawn the ACP process and run initialize."""
         if self._proc is not None:
             return
-        logger.info(
-            "Starting ACP agent (one per worker): %s (stderr=%s)",
-            self._command,
-            self._stderr_mode,
-        )
+        logger.info("Starting ACP agent (one per worker), stderr=%s", self._stderr_mode)
         stderr_arg = _subprocess_stderr_arg(self._stderr_mode)
         command = _resolve_command(self._command, self._env)
-        self._proc = await asyncio.create_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=stderr_arg,
-            env=self._env,
-            cwd=self._workspace_dir,
-            limit=_MAX_JSON_LINE,
-        )
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=stderr_arg,
+                env=self._env,
+                cwd=self._workspace_dir,
+                limit=_MAX_JSON_LINE,
+            )
+        except OSError as exc:
+            raise AcpStdioError("Unable to launch ACP agent; check the configured command and workspace", "acp_launch_error") from exc
         assert self._proc.stdin and self._proc.stdout
         self._stdin_writer = self._proc.stdin
         self._stdout_reader = self._proc.stdout
@@ -235,7 +253,11 @@ class AcpRunner:
             self._stderr_drain_task = asyncio.create_task(
                 _drain_stderr(self._proc.stderr, pipe_split=self._stderr_pipe_split)
             )
-        await self._do_initialize()
+        try:
+            await self._do_initialize()
+        except BaseException:
+            await self.stop()
+            raise
 
     async def _do_initialize(self) -> None:
         """Send initialize and set _initialized."""
@@ -260,7 +282,15 @@ class AcpRunner:
     async def get_agent_models(self) -> list[str]:
         """Return model ids from session/new modes.availableModes. Serialized with _lock."""
         async with self._lock:
-            return await self._get_agent_models_unsafe()
+            try:
+                await self._restart_if_needed()
+                return await self._get_agent_models_unsafe()
+            except (AcpStdioError, asyncio.CancelledError):
+                await self._recover_interrupted()
+                raise
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                await self._recover_interrupted()
+                raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
 
     async def _get_agent_models_unsafe(self) -> list[str]:
         if not self._stdin_writer or not self._stdout_reader:
@@ -296,7 +326,23 @@ class AcpRunner:
     ) -> tuple[str, str, list[dict[str, Any]]]:
         """Run one turn: session/new -> [session/set_mode] -> session/prompt. Serialized with _lock."""
         async with self._lock:
-            return await self._run_turn_unsafe(prompt_blocks, mode_id, request_timeout)
+            try:
+                await self._restart_if_needed()
+                return await self._run_turn_unsafe(prompt_blocks, mode_id, request_timeout)
+            except asyncio.TimeoutError as exc:
+                await self._recover_interrupted()
+                raise AcpStdioError("ACP request timeout", "acp_timeout") from exc
+            except asyncio.CancelledError:
+                await self._recover_interrupted()
+                raise
+            except AcpStdioError:
+                await self._recover_interrupted()
+                raise
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                await self._recover_interrupted()
+                raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+            finally:
+                self._active_session = None
 
     async def _run_turn_unsafe(
         self,
@@ -320,6 +366,7 @@ class AcpRunner:
         session_id = new_result.get("sessionId")
         if not session_id:
             raise AcpStdioError("session/new did not return sessionId")
+        self._active_session = session_id
         if mode_id:
             await _request(
                 self._stdin_writer,
@@ -344,13 +391,10 @@ class AcpRunner:
         while True:
             msg = await asyncio.wait_for(_read_message(self._stdout_reader), timeout=request_timeout)
             if msg is None:
-                raise AcpStdioError("EOF before session/prompt response")
+                raise AcpStdioError("EOF before session/prompt response", "acp_eof")
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
-                    err = msg["error"]
-                    raise AcpStdioError(
-                        err.get("message", "Unknown error") or f"code={err.get('code')}"
-                    )
+                    raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
                 result = msg.get("result") or {}
                 stop_reason = result.get("stopReason", "end_turn")
                 break
@@ -374,12 +418,9 @@ class AcpRunner:
                     )
                 continue
             if msg.get("method") == "session/request_permission":
-                perm_id = msg.get("id")
-                if perm_id is not None:
-                    reply = {"jsonrpc": "2.0", "id": perm_id, "result": {"outcome": "allow_once"}}
-                    await _write_message(self._stdin_writer, reply)
+                await self._reply_permission(msg)
                 continue
-            logger.debug("ACP message: %s", msg.get("method") or msg)
+            logger.debug("Ignored ACP message")
         self._next_id += 1
         return ("".join(collected_text), stop_reason, session_updates)
 
@@ -396,8 +437,21 @@ class AcpRunner:
         - (\"done\", stop_reason) at end.
         """
         async with self._lock:
-            async for ev in self._run_turn_stream_unsafe(prompt_blocks, mode_id, request_timeout):
-                yield ev
+            completed = False
+            try:
+                await self._restart_if_needed()
+                async for ev in self._run_turn_stream_unsafe(prompt_blocks, mode_id, request_timeout):
+                    if ev[0] == "done":
+                        completed = True
+                    yield ev
+            except asyncio.TimeoutError as exc:
+                raise AcpStdioError("ACP request timeout", "acp_timeout") from exc
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+            finally:
+                if not completed:
+                    await self._recover_interrupted()
+                self._active_session = None
 
     async def _run_turn_stream_unsafe(
         self,
@@ -421,6 +475,7 @@ class AcpRunner:
         session_id = new_result.get("sessionId")
         if not session_id:
             raise AcpStdioError("session/new did not return sessionId")
+        self._active_session = session_id
         if mode_id:
             await _request(
                 self._stdin_writer,
@@ -443,13 +498,10 @@ class AcpRunner:
         while True:
             msg = await asyncio.wait_for(_read_message(self._stdout_reader), timeout=request_timeout)
             if msg is None:
-                raise AcpStdioError("EOF before session/prompt response")
+                raise AcpStdioError("EOF before session/prompt response", "acp_eof")
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
-                    err = msg["error"]
-                    raise AcpStdioError(
-                        err.get("message", "Unknown error") or f"code={err.get('code')}"
-                    )
+                    raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
                 result = msg.get("result") or {}
                 stop_reason = result.get("stopReason", "end_turn")
                 break
@@ -475,12 +527,9 @@ class AcpRunner:
                     )
                 continue
             if msg.get("method") == "session/request_permission":
-                perm_id = msg.get("id")
-                if perm_id is not None:
-                    reply = {"jsonrpc": "2.0", "id": perm_id, "result": {"outcome": "allow_once"}}
-                    await _write_message(self._stdin_writer, reply)
+                await self._reply_permission(msg)
                 continue
-            logger.debug("ACP message: %s", msg.get("method") or msg)
+            logger.debug("Ignored ACP message")
         self._next_id += 1
         yield ("done", str(stop_reason))
 
@@ -504,7 +553,10 @@ class AcpRunner:
                     pass
             return
         logger.info("Stopping ACP agent (PID %s)", p.pid)
-        p.terminate()
+        try:
+            p.terminate()
+        except ProcessLookupError:
+            pass
         try:
             await asyncio.wait_for(p.wait(), timeout=5.0)
         except asyncio.TimeoutError:

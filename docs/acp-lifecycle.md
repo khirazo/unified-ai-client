@@ -18,10 +18,16 @@ For each `POST /v1/chat/completions` or `POST /v1/responses` in that worker:
 4. **Mode** – If the request has a `model` (mode id), send `session/set_mode` with that `modeId`.
 5. **Prompt** – Send `session/prompt` with `sessionId` and prompt content blocks (from OpenAI messages). Read messages from stdout until the `session/prompt` response:
    - On `session/update` with `agent_message_chunk`: append text to the aggregated reply.
-   - On `session/request_permission`: reply with `allow_once` so the agent can continue.
+   - On `session/request_permission`: `deny` (the default) returns a cancelled outcome. `allow_once` selects an offered `allow_once` option by ID; if none is available, it returns cancelled. Both streaming and non-streaming turns use this policy.
 6. **Result** – When the `session/prompt` response is received, use aggregated text and `stopReason`. The process stays alive for the next request.
 
-Stderr from the agent is logged at debug level.
+In `pipe` mode, agent stderr is drained and discarded without forwarding its contents. The `stderr_pipe_split` setting has no effect in this mode. `inherit` still sends raw stderr directly to the gateway's stderr, so operators must protect those logs.
+
+When a turn is cancelled, times out, or a response stream closes before completion, the gateway sends `session/cancel` when a session is known and stops the affected process. The next request starts a fresh process. A timeout is reported as an ACP gateway error; once an SSE response has started, its HTTP status cannot be changed.
+
+Disconnect cleanup is shielded from the ASGI cancellation scope so the child process is reaped before the worker is released. Cancellation notification writes are bounded to one second.
+
+Agent JSON-RPC error messages are not returned to clients. The gateway uses `acp_agent_error`, `acp_invalid_message`, `acp_eof`, `acp_timeout`, or `acp_launch_error` as applicable in its OpenAI-shaped error response.
 
 ## Agent permissions
 
