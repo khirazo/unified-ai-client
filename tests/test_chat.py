@@ -237,6 +237,25 @@ def test_chat_completion_acp_error(client, monkeypatch):
     assert r.json()["error"]["message"] == "Invalid input"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_authentication_error_has_openai_shape(client, monkeypatch, stream):
+    """Authentication diagnostics are returned as a stable OpenAI-shaped error."""
+    async def fail(*args, **kwargs):
+        raise AcpStdioError("ACP agent authentication required", "acp_auth_required")
+
+    async def fail_stream(*args, **kwargs):
+        raise AcpStdioError("ACP agent authentication required", "acp_auth_required")
+        yield
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", fail)
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fail_stream)
+    response = client.post("/v1/chat/completions", json={
+        "model": "ask", "messages": [{"role": "user", "content": "hello"}], "stream": stream,
+    })
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "acp_auth_required"
+
+
 def test_chat_completion_multiple_text_parts(client, monkeypatch):
     """POST /v1/chat/completions returns text from mock run_turn."""
     async def _mock(*args, **kwargs):

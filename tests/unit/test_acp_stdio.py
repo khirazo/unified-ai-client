@@ -69,7 +69,10 @@ for line in sys.stdin:
     if method == "initialize":
         if scenario == "startup_fail" and not os.path.exists(trace_path + ".failed"):
             open(trace_path + ".failed", "w").close()
-            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "private"}})
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32099, "message": "private"}})
+            continue
+        if scenario == "auth_initialize":
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "secret-token", "data": {"token": "secret-token"}}})
             continue
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"agentInfo": {"name": "fake"}}})
     elif method == "session/new":
@@ -97,6 +100,9 @@ for line in sys.stdin:
         if message["params"]["prompt"][0].get("text") == "exit":
             sys.exit(1)
         if scenario == "agent_error":
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32099, "message": "secret-token"}})
+            continue
+        if scenario == "auth_prompt":
             write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "secret-token"}})
             continue
         if message["params"]["prompt"][0].get("text") == "slow":
@@ -151,6 +157,31 @@ def _read_trace(trace: Path) -> list[dict]:
 
 
 class TestAcpRunner:
+    @pytest.mark.asyncio
+    async def test_startup_authentication_error_gives_safe_remediation(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path, "auth_initialize")
+        with pytest.raises(AcpStdioError) as exc:
+            await runner.start()
+        assert exc.value.code == "acp_auth_required"
+        assert "authentication" in str(exc.value).lower()
+        assert "secret-token" not in str(exc.value)
+        assert runner._proc is None
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.asyncio
+    async def test_prompt_authentication_error_gives_safe_remediation(self, tmp_path: Path, stream: bool):
+        runner, _ = _make_runner(tmp_path, "auth_prompt")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as exc:
+                if stream:
+                    _ = [event async for event in runner.run_turn_stream([{"type": "text", "text": "test"}])]
+                else:
+                    await runner.run_turn([{"type": "text", "text": "test"}])
+            assert exc.value.code == "acp_auth_required"
+            assert "secret-token" not in str(exc.value)
+        finally:
+            await runner.stop()
     @pytest.mark.asyncio
     async def test_pipe_drains_large_stderr_without_exposing_content(self, tmp_path: Path, capsys):
         runner, _ = _make_runner(tmp_path, "stderr_flood", stderr_mode="pipe")

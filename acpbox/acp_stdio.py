@@ -16,6 +16,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, Literal, Sequence
 
 import anyio
+from acp.exceptions import RequestError
 from acp.schema import RequestPermissionResponse, TextContentBlock
 
 TurnStreamEvent = (
@@ -38,6 +39,16 @@ class AcpStdioError(Exception):
     def __init__(self, message: str, code: str = "server_error") -> None:
         super().__init__(message)
         self.code = code
+
+
+def _agent_error(error: Any) -> AcpStdioError:
+    """Classify only the SDK-defined authentication code; discard agent details."""
+    if isinstance(error, dict) and error.get("code") == RequestError.auth_required().code:
+        return AcpStdioError(
+            "ACP agent authentication required; complete authentication using the agent's provisioning procedure",
+            "acp_auth_required",
+        )
+    return AcpStdioError("ACP agent returned an error", "acp_agent_error")
 
 
 async def _write_message(stream: asyncio.StreamWriter, obj: dict[str, Any]) -> None:
@@ -146,7 +157,7 @@ async def _request(
             raise AcpStdioError(f"EOF while waiting for response to {method}", "acp_eof")
         if "id" in msg and msg["id"] == msg_id:
             if "error" in msg:
-                raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
+                raise _agent_error(msg["error"])
             return msg.get("result") or {}
         if "method" in msg:
             logger.debug("Unexpected notification while waiting for response: %s", msg.get("method"))
@@ -394,7 +405,7 @@ class AcpRunner:
                 raise AcpStdioError("EOF before session/prompt response", "acp_eof")
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
-                    raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
+                    raise _agent_error(msg["error"])
                 result = msg.get("result") or {}
                 stop_reason = result.get("stopReason", "end_turn")
                 break
@@ -501,7 +512,7 @@ class AcpRunner:
                 raise AcpStdioError("EOF before session/prompt response", "acp_eof")
             if "id" in msg and msg["id"] == prompt_id:
                 if "error" in msg:
-                    raise AcpStdioError("ACP agent returned an error", "acp_agent_error")
+                    raise _agent_error(msg["error"])
                 result = msg.get("result") or {}
                 stop_reason = result.get("stopReason", "end_turn")
                 break

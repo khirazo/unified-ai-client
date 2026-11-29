@@ -2,6 +2,8 @@
 
 How each OpenAI-compatible endpoint is implemented using ACP over stdio.
 
+When the agent returns the SDK-defined authentication-required error, requests receive a 503 OpenAI-shaped error with code `acp_auth_required` and a generic provisioning instruction. Agent-provided error text and data are not included. If authentication fails during worker startup, startup fails before the HTTP server becomes available; consult the gateway logs. Errors after SSE output has begun cannot change the HTTP status.
+
 ## Models (OpenAI) <- agent modes
 
 The list of "models" is the list of **agent operating modes** (ACP `session/new` response: `modes.availableModes[].id`). For example OpenCode reports `plan` and `build`. The gateway spawns the agent, calls `initialize` and `session/new`, and exposes these mode ids as OpenAI models.

@@ -110,6 +110,8 @@ ACP permission requests are denied by default. This changes the previous automat
 
 Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
+If the agent reports the ACP authentication-required error, complete authentication using that agent's provisioning procedure. The gateway reports `acp_auth_required` during requests; if initialization fails, check the gateway startup logs. Agent error text and data are not exposed to clients.
+
 The gateway detects the agent type from `acp.command` and exposes endpoints to manage its permissions at runtime. Supported agents:
 
 | Agent | Command | Config file | Permission format |
