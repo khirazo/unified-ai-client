@@ -71,8 +71,13 @@ def openai_messages_to_acp_prompt_blocks(
             parts.append(f"{role}: {content}")
         elif isinstance(content, list):
             for part in content:
-                if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
-                    parts.append(f"{role}: {part['text']}")
+                if not isinstance(part, dict) or part.get("type") != "text":
+                    content_type = part.get("type", "unknown") if isinstance(part, dict) else "unknown"
+                    raise ValueError(f"Unsupported chat content type: {content_type}; only text is supported")
+                text = part.get("text")
+                if not isinstance(text, str):
+                    raise ValueError("Chat text content parts must include a string 'text' value")
+                parts.append(f"{role}: {text}")
     if not parts:
         return []
     text = "\n\n".join(parts)
@@ -102,8 +107,13 @@ def openai_response_input_to_acp_prompt_blocks(
             parts.append(f"{role}: {content}")
         elif isinstance(content, list):
             for part in content:
-                if isinstance(part, dict) and part.get("type") == "input_text" and part.get("text"):
-                    parts.append(f"{role}: {part['text']}")
+                if not isinstance(part, dict) or part.get("type") != "input_text":
+                    content_type = part.get("type", "unknown") if isinstance(part, dict) else "unknown"
+                    raise ValueError(f"Unsupported Responses content type: {content_type}; only input_text is supported")
+                text = part.get("text")
+                if not isinstance(text, str):
+                    raise ValueError("Responses input_text parts must include a string 'text' value")
+                parts.append(f"{role}: {text}")
     if not parts:
         return []
     text = "\n\n".join(parts)

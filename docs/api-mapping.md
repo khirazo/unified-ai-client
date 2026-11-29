@@ -19,6 +19,22 @@ Selections are checked against each turn's ACP session; an explicitly unavailabl
 
 The former `metadata.model` prompt hint is rejected with `invalid_input`; use the request's `model` field instead.
 
+## Initial-tier capability matrix
+
+| Capability | Chat Completions | Responses | Contract |
+| --- | --- | --- | --- |
+| Text input and output | Supported | Supported | Chat accepts strings or `text` parts; Responses accepts strings or `input_text` parts. Other content types, including images and audio, return HTTP 400 `invalid_input` before prompting. |
+| Streaming | JSON or SSE | Not supported | Only Chat Completions honors `stream`. |
+| Model and effort | `model`, `reasoning_effort` | `model`, `reasoning.effort` | Values are checked against the actual ACP session; unavailable explicit selections fail rather than falling back. |
+| ACP mode | Gateway configuration | Gateway configuration | Configure `acp.mode`; mode is not an OpenAI model or per-request parameter. |
+| Unsupported parameters | Rejected | Rejected | Known unsupported fields (`max_tokens`, `temperature`, `top_p`, and `instructions`) and unknown top-level fields return HTTP 400 `invalid_input`; `reasoning.mode` is also rejected. |
+| Tools and permissions | Agent-managed | Agent-managed | Tool execution is controlled by the ACP agent. ACP tool updates can appear in `acp` trace data; function/tool-call input is not supported. Permission policy defaults to `deny`; see the agent permission API below. |
+| Sessions | New ACP session per request | New ACP session per request | Responses `chat_id` groups gateway records only; it does not resume ACP conversation state. |
+| MCP and subagents | Agent-dependent | Agent-dependent | The gateway does not pass client MCP servers or manage subagents; agent-native integrations remain controlled by the agent. |
+| Agent configuration | Permission API | Permission API | `/v1/agent/*` manages supported agents' native permission configuration; it does not manage model or mode settings. |
+
+Request-shape validation errors use HTTP 400 and the OpenAI error envelope with code `invalid_input`.
+
 ## Chat Completions (stateless)
 
 | OpenAI | ACP (stdio) | Notes |

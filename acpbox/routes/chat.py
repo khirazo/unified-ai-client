@@ -33,10 +33,22 @@ async def create_chat_completion(
     """POST /v1/chat/completions: use per-worker ACP runner, session/prompt, return chat completion or SSE stream."""
     if body.metadata and "model" in body.metadata:
         raise HTTPException(status_code=400, detail=openai_error_body("metadata.model is not supported", "invalid_input"))
-    prompt_blocks = openai_messages_to_acp_prompt_blocks(
-        [m.model_dump() for m in body.messages],
-        metadata=body.metadata,
-    )
+    unsupported_parameters = [
+        name for name in ("max_tokens", "temperature", "top_p") if getattr(body, name) is not None
+    ]
+    if unsupported_parameters:
+        names = ", ".join(unsupported_parameters)
+        raise HTTPException(
+            status_code=400,
+            detail=openai_error_body(f"Unsupported parameter(s): {names}", "invalid_input"),
+        )
+    try:
+        prompt_blocks = openai_messages_to_acp_prompt_blocks(
+            [m.model_dump() for m in body.messages],
+            metadata=body.metadata,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=openai_error_body(str(e), "invalid_input")) from e
     if not prompt_blocks:
         raise HTTPException(
             status_code=400,

@@ -1,5 +1,7 @@
 """Tests for POST /v1/responses, DELETE /v1/responses/{id}, GET /v1/responses/{id}."""
 
+import pytest
+
 
 
 
@@ -95,3 +97,50 @@ def test_responses_rejects_legacy_metadata_model(client):
                                                   "input": "hello"})
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_input"
+
+
+@pytest.mark.parametrize("part", [
+    {"type": "input_image", "image_url": "https://example.invalid/image.png"},
+    {"type": "input_audio", "data": "ignored"},
+    {"type": "input_text"},
+])
+def test_responses_reject_non_text_content_parts(client, monkeypatch, part):
+    """The text-only responses contract rejects unsupported parts before prompting."""
+    called = False
+
+    async def run(**kwargs):
+        nonlocal called
+        called = True
+        return ("unexpected", "end_turn", [])
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/responses", json={
+        "model": "model-a",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "hello"}, part]}],
+    })
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert not called
+
+
+@pytest.mark.parametrize("parameters", [
+    {"instructions": "Do this"},
+    {"max_output_tokens": 12},
+    {"tools": []},
+])
+def test_responses_reject_unsupported_parameters(client, monkeypatch, parameters):
+    """Unsupported Responses parameters fail instead of being silently ignored."""
+    called = False
+
+    async def run(**kwargs):
+        nonlocal called
+        called = True
+        return ("unexpected", "end_turn", [])
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/responses", json={"model": "model-a", "input": "hello", **parameters})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert not called

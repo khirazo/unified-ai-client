@@ -21,6 +21,7 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 - **Permission requests**: `acp.permission_policy` defaults to `deny`; `allow_once` automatically selects an agent-offered one-time approval. This is separate from native agent configuration.
 - **Authentication errors**: the SDK-defined authentication-required error is reported as `acp_auth_required` without exposing agent-provided error details. A failure during worker startup prevents the HTTP server from becoming available.
 - **Models list**: `GET /v1/models` reads the agent's model selector or an explicitly configured router model ID. ACP mode is configured separately. On agent failure, the gateway returns 503.
+- **Initial text contract**: Chat Completions and Responses accept text input and return text output. Unsupported content types, known unsupported parameters, unknown top-level request fields, and invalid request shapes return HTTP 400 with an OpenAI-shaped `invalid_input` error. Chat Completions supports SSE; Responses does not.
 - **Dependencies**: The app is served with **uvicorn** (in `requirements.txt`). For production, run with `uvicorn ... --workers N` to get N ACP instances.
 
 ## API Mapping (summary)

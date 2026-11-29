@@ -1,6 +1,8 @@
 """Map ACP errors to OpenAI-style error responses."""
 
-from fastapi import status
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from acpbox.schemas import OpenAIErrorBody
 
@@ -23,3 +25,17 @@ def openai_error_body(message: str, code: str = "server_error") -> dict:
         message=message,
         type="invalid_request_error" if code == "invalid_input" else "api_error",
     ).model_dump(exclude_none=True)
+
+
+def register_openai_validation_handler(app: FastAPI) -> None:
+    """Register an OpenAI-shaped request-validation error handler."""
+    @app.exception_handler(RequestValidationError)
+    async def openai_style_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {
+                "code": "invalid_input",
+                "message": "Invalid request body",
+                "type": "invalid_request_error",
+            }},
+        )

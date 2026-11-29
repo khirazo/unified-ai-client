@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from acpbox.acp_stdio import AcpRunner, AcpStdioError
 from acpbox.agents import create_adapter
 from acpbox.config import Config
+from acpbox.errors import register_openai_validation_handler
 from acpbox.routes import agent_config, chat, models, responses
 
 logging.basicConfig(level=logging.INFO)
@@ -69,6 +70,8 @@ def create_app(config_path: str | None = None) -> FastAPI:
             status_code=exc.status_code,
             content={"error": {"code": "api_error", "message": str(detail)}},
         )
+
+    register_openai_validation_handler(app)
 
     app.include_router(models.router)
     app.include_router(chat.router)

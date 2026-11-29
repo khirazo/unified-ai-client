@@ -121,6 +121,64 @@ def test_chat_rejects_legacy_metadata_model(client):
     assert response.json()["error"]["code"] == "invalid_input"
 
 
+@pytest.mark.parametrize("part", [
+    {"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}},
+    {"type": "input_audio", "input_audio": {"data": "ignored"}},
+    {"type": "text"},
+])
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_rejects_non_text_content_parts(client, monkeypatch, part, stream):
+    """The text-only chat contract rejects unsupported parts before prompting."""
+    called = False
+
+    async def run(**kwargs):
+        nonlocal called
+        called = True
+        return ("unexpected", "end_turn", [])
+
+    async def run_stream(**kwargs):
+        nonlocal called
+        called = True
+        yield ("done", "end_turn")
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", run_stream)
+    response = client.post("/v1/chat/completions", json={
+        "model": "model-a",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}, part]}],
+        "stream": stream,
+    })
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert not called
+
+
+@pytest.mark.parametrize("parameters", [
+    {"max_tokens": 4},
+    {"temperature": 0.2},
+    {"top_p": 0.9},
+    {"tools": []},
+])
+def test_chat_rejects_unsupported_parameters(client, monkeypatch, parameters):
+    """Unsupported chat parameters fail as OpenAI-shaped errors instead of being ignored."""
+    called = False
+
+    async def run(**kwargs):
+        nonlocal called
+        called = True
+        return ("unexpected", "end_turn", [])
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/chat/completions", json={
+        "model": "model-a", "messages": [{"role": "user", "content": "hello"}], **parameters,
+    })
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert not called
+
+
 @pytest.mark.asyncio
 async def test_capabilities_endpoint_exposes_fresh_agent_options(app, tmp_path):
     """The management endpoint returns live model and mode capabilities."""

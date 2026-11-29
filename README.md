@@ -13,8 +13,8 @@ Many tools and SDKs expect an OpenAI-style API. ACP agents (e.g. [OpenCode](http
 3. **Reuse per request** – Each request in that worker uses the same process: `session/new` -> optional `session/set_mode` -> `session/prompt`, then the response is returned. The process is not terminated after each request.
 4. **Translation** – OpenAI requests are converted to ACP JSON-RPC; ACP content (e.g. `session/update` agent_message_chunk) is converted back to OpenAI chat/responses format.
    - `GET /v1/models` – Discovers model selection options from a new agent session, or exposes an explicitly configured router model ID.
-   - `POST /v1/chat/completions` – `model` selects an advertised LLM model or configured router ID; `reasoning_effort` selects an advertised effort. Agent mode is configured separately. Supports JSON and SSE responses.
-   - `POST /v1/responses` – Same; optional `chat_id` for client-side continuity (non-streaming only); **`acp.steps`** when present, like chat.
+   - `POST /v1/chat/completions` – `model` selects an advertised LLM model or configured router ID; `reasoning_effort` selects an advertised effort. Agent mode is configured separately. Text-only input; supports JSON and SSE responses.
+   - `POST /v1/responses` – Same; text-only input, non-streaming; optional `chat_id` for client-side continuity; **`acp.steps`** when present, like chat.
    - `GET /v1/agent` – Returns info about the current agent (type, config path, known permissions, writable status).
    - `GET/PUT/PATCH /v1/agent/permissions` – Read and manage agent permissions at runtime. Changes are written to the agent's native config file and apply to all future requests. See [docs/api-mapping.md](docs/api-mapping.md).
 

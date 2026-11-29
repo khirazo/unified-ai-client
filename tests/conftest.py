@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from acpbox.config import Config
+from acpbox.errors import register_openai_validation_handler
 from acpbox.routes import chat, models, responses
 
 # Reduce noise in tests
@@ -66,6 +67,8 @@ def app() -> FastAPI:
             status_code=exc.status_code,
             content={"error": {"code": "api_error", "message": str(detail)}},
         )
+
+    register_openai_validation_handler(app_instance)
 
     app_instance.include_router(models.router)
     app_instance.include_router(chat.router)

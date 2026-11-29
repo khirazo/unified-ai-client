@@ -2,24 +2,30 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ----- OpenAI request/response (minimal) -----
 
 
 class ChatCompletionMessagePart(BaseModel):
-    type: Literal["text", "image_url"] = "text"
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = "text"
     text: str | None = None
     image_url: dict[str, str] | None = None
 
 
 class ChatCompletionMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: Literal["system", "user", "assistant", "developer"]
     content: str | list[ChatCompletionMessagePart] | None = None
 
 
 class CreateChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     model: str
     messages: list[ChatCompletionMessage]
     stream: bool = False
@@ -66,11 +72,15 @@ class ResponseInputItem(BaseModel):
 
 
 class ResponseReasoning(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     effort: str | None = None
     mode: str | None = None
 
 
 class CreateResponseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     model: str
     input: str | list[ResponseInputItem]
     instructions: str | None = None

@@ -31,6 +31,11 @@ async def create_response(body: CreateResponseRequest, request: Request) -> Crea
     """POST /v1/responses: use per-worker ACP runner, session/prompt, return response."""
     if body.metadata and "model" in body.metadata:
         raise HTTPException(status_code=400, detail=openai_error_body("metadata.model is not supported", "invalid_input"))
+    if body.instructions is not None:
+        raise HTTPException(
+            status_code=400,
+            detail=openai_error_body("instructions is not supported", "invalid_input"),
+        )
     if body.reasoning and body.reasoning.mode is not None:
         raise HTTPException(status_code=400, detail=openai_error_body("reasoning.mode is not supported", "invalid_input"))
     chat_id = chat_id_or_new(body.chat_id)
@@ -38,10 +43,13 @@ async def create_response(body: CreateResponseRequest, request: Request) -> Crea
         input_payload: str | list = body.input
     else:
         input_payload = [x.model_dump() for x in body.input]
-    prompt_blocks = openai_response_input_to_acp_prompt_blocks(
-        input_payload,
-        metadata=body.metadata,
-    )
+    try:
+        prompt_blocks = openai_response_input_to_acp_prompt_blocks(
+            input_payload,
+            metadata=body.metadata,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=openai_error_body(str(e), "invalid_input")) from e
     if not prompt_blocks:
         raise HTTPException(
             status_code=400,
