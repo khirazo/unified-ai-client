@@ -11,6 +11,67 @@ from tests.unit.test_acp_stdio import _make_runner, _read_trace
 
 
 @pytest.mark.asyncio
+async def test_router_model_only_exposes_configured_alias_and_rejects_effort(app, tmp_path):
+    """A mode-only router accepts its public alias and rejects an unavailable effort."""
+    runner, trace = _make_runner(tmp_path, router_model="bob-auto", mode="ask")
+    await runner.start()
+    app.state.runner = runner
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            listed = await client.get("/v1/models")
+            assert listed.status_code == 200
+            assert [item["id"] for item in listed.json()["data"]] == ["bob-auto"]
+            response = await client.post("/v1/responses", json={"model": "bob-auto", "input": "hello"})
+            assert response.status_code == 200
+            assert response.json()["model"] == "bob-auto"
+            response = await client.post("/v1/responses", json={
+                "model": "bob-auto", "input": "hello", "reasoning": {"effort": "high"},
+            })
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == "invalid_effort"
+        methods = [item.get("method") for item in _read_trace(trace)]
+        assert methods.count("session/prompt") == 1
+        assert "session/set_mode" in methods
+        assert "session/set_config_option" not in methods
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.parametrize("endpoint,stream", [("chat", False), ("chat", True), ("responses", False)])
+@pytest.mark.asyncio
+async def test_http_model_and_effort_reach_agent(app, tmp_path, endpoint, stream):
+    """Advertised model and effort are selected before a successful HTTP turn."""
+    runner, trace = _make_runner(tmp_path, "capabilities")
+    await runner.start()
+    app.state.runner = runner
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            models = await client.get("/v1/models")
+            assert "model-a" in [item["id"] for item in models.json()["data"]]
+            if endpoint == "chat":
+                response = await client.post("/v1/chat/completions", json={
+                    "model": "model-a", "reasoning_effort": "high", "stream": stream,
+                    "messages": [{"role": "user", "content": "hello"}],
+                })
+            else:
+                response = await client.post("/v1/responses", json={
+                    "model": "model-a", "reasoning": {"effort": "high"}, "input": "hello",
+                })
+        assert response.status_code == 200
+        if stream:
+            assert "data: [DONE]" in response.text
+        else:
+            assert response.json()["model"] == "model-a"
+        requests = [message for message in _read_trace(trace) if message.get("method")]
+        selections = [message["params"] for message in requests if message["method"] == "session/set_config_option"]
+        assert [(item["configId"], item["value"]) for item in selections] == [
+            ("model-key", "model-a"), ("effort-key", "high")]
+        assert requests[-1]["method"] == "session/prompt"
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
 async def test_unavailable_configured_effort_is_gateway_error(app, tmp_path):
     """An invalid operator default is not blamed on the client."""
     runner, trace = _make_runner(tmp_path, router_model="router", default_effort="high")

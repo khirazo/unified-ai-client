@@ -81,7 +81,9 @@ for line in sys.stdin:
             continue
         session_number += 1
         config_options = []
-        if scenario in ("capabilities", "unconfirmed", "legacy_update", "foreign_update", "permission_during_set", "colliding_request"):
+        if scenario in ("capabilities", "unconfirmed", "legacy_update", "foreign_update",
+                        "permission_during_set", "colliding_request", "setter_update", "foreign_setter_update",
+                        "effort_changes_model"):
             config_options = [
                 {"id": "model-key", "category": "model", "type": "select", "name": "Model",
                  "currentValue": "model-b", "options": [
@@ -145,11 +147,20 @@ for line in sys.stdin:
                 config_options[1]["options"] = [{"value": "high", "name": "High"}]
         elif config_id == "effort-key":
             config_options[1]["currentValue"] = value
+            if scenario == "effort_changes_model":
+                config_options[0]["currentValue"] = "model-b"
         elif config_id == "mode-key":
             config_options[0]["currentValue"] = value
             config_options[1]["currentValue"] = "model-b"
             config_options[1]["options"] = [{"value": "model-b", "name": "Model B"}]
-        write({"jsonrpc": "2.0", "id": message["id"], "result": {"configOptions": config_options}})
+        if scenario in ("setter_update", "foreign_setter_update"):
+            sid = message["params"]["sessionId"] if scenario == "setter_update" else "another-session"
+            write({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "config_option_update", "configOptions": config_options}}})
+            result = {}
+        else:
+            result = {"configOptions": config_options}
+        write({"jsonrpc": "2.0", "id": message["id"], "result": result})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
         if scenario == "stderr_flood":
@@ -215,6 +226,31 @@ def _read_trace(trace: Path) -> list[dict]:
 
 
 class TestAcpRunner:
+    @pytest.mark.asyncio
+    async def test_setter_notification_confirms_model_and_effort(self, tmp_path: Path):
+        """A same-session settings update can confirm a setter with no snapshot in its reply."""
+        runner, _ = _make_runner(tmp_path, "setter_update")
+        await runner.start()
+        try:
+            result = await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a", effort="high")
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+
+    @pytest.mark.parametrize("scenario", ["foreign_setter_update", "effort_changes_model"])
+    @pytest.mark.asyncio
+    async def test_unconfirmed_final_selection_does_not_prompt(self, tmp_path: Path, scenario: str):
+        """A foreign update or later model change cannot confirm the requested selection."""
+        runner, trace = _make_runner(tmp_path, scenario)
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as raised:
+                await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a", effort="high")
+            assert raised.value.code == "acp_selection_unconfirmed"
+            assert not any(message.get("method") == "session/prompt" for message in _read_trace(trace))
+        finally:
+            await runner.stop()
+
     @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.asyncio
     async def test_prompt_permission_id_can_match_prompt_id(self, tmp_path: Path, stream: bool):

@@ -29,6 +29,8 @@ Agent permission requests received while initializing or setting session options
 
 Agent requests and gateway requests have independent JSON-RPC ID namespaces. During prompts as well as setup, an incoming message with a method and ID is handled as an agent request even if its ID matches the outstanding gateway request.
 
+During option selection, ACPBox tracks updates for the active session until the setter replies. The full configuration in the reply takes precedence. If the reply omits it, ACPBox can use a configuration update received before that reply. Before sending the prompt, ACPBox checks that later setters have preserved the selected mode and model.
+
 Disconnect cleanup is shielded from the ASGI cancellation scope so the child process is reaped before the worker is released. Cancellation notification writes are bounded to one second.
 
 Agent JSON-RPC error messages are not returned to clients. The gateway uses `acp_agent_error`, `acp_invalid_message`, `acp_eof`, `acp_timeout`, or `acp_launch_error` as applicable in its OpenAI-shaped error response.

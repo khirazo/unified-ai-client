@@ -204,7 +204,7 @@ async def _request(
     method: str,
     params: dict[str, Any] | None,
     timeout: float = 120.0,
-    updates: list[dict[str, Any]] | None = None,
+    updates: dict[str, dict[str, Any]] | None = None,
     on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Send JSON-RPC request and wait for response with same id. Raises on error or timeout."""
@@ -232,11 +232,14 @@ async def _request(
             if "error" in msg:
                 raise _agent_error(msg["error"])
             return msg.get("result") or {}
-        if "method" in msg:
-            if updates is not None and msg.get("method") == "session/update" and "id" not in msg:
-                updates.append(msg.get("params"))
-            logger.debug("Unexpected notification while waiting for response: %s", msg.get("method"))
-        continue
+        if updates is not None and msg.get("method") == "session/update":
+            notification = msg.get("params")
+            if isinstance(notification, dict) and params and notification.get("sessionId") == params.get("sessionId"):
+                update = notification.get("update")
+                if isinstance(update, dict) and update.get("sessionUpdate") in (
+                    "config_option_update", "current_mode_update",
+                ):
+                    updates[update["sessionUpdate"]] = update
 
 
 class AcpRunner:
@@ -468,11 +471,19 @@ class AcpRunner:
                 state = await self._select_session_option(session_id, state, "model", model_id, timeout)
         selected_effort = self._default_effort if effort is None else effort
         try:
-            await self._select_session_option(session_id, state, "effort", selected_effort, timeout)
+            state = await self._select_session_option(session_id, state, "effort", selected_effort, timeout)
         except AcpStdioError as exc:
             if effort is None and self._default_effort is not None and exc.code == "invalid_effort":
                 raise AcpStdioError("Configured default effort is unavailable", "acp_invalid_default_effort") from exc
             raise
+
+        final = _parse_capabilities(state)
+        if self._router_model is not None and final["model"] is not None:
+            raise AcpStdioError("Configured router conflicts with an agent model selector", "acp_router_conflict")
+        for category, value in (("mode", mode), ("model", model_id if self._router_model is None else None)):
+            capability = final[category]
+            if value is not None and (capability is None or capability["current"] != value):
+                raise AcpStdioError(f"ACP agent did not confirm final {category} selection", "acp_selection_unconfirmed")
 
     async def _select_session_option(
         self, session_id: str, state: dict[str, Any], category: str, value: str | None, timeout: float,
@@ -485,27 +496,32 @@ class AcpRunner:
             raise AcpStdioError(f"Requested {category} is unavailable", f"invalid_{category}")
         if category == "mode" and capability.get("current") == value:
             return state
+        updates: dict[str, dict[str, Any]] = {}
         if capability["source"] == "legacy_modes":
-            updates: list[dict[str, Any]] = []
             await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/set_mode",
                            {"sessionId": session_id, "modeId": value}, timeout=timeout, updates=updates,
                            on_request=self._handle_agent_request)
             self._next_id += 1
             # Legacy mode replies do not confirm whether config options changed.
-            updated_options = None
-            for params in updates:
-                if not isinstance(params, dict) or params.get("sessionId") != session_id:
-                    continue
-                update = params.get("update")
-                if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
-                    updated_options = update.get("configOptions")
-            return {**state, "configOptions": updated_options}
+            current_mode = updates.get("current_mode_update", {}).get("currentModeId", value)
+            if current_mode != value:
+                raise AcpStdioError("ACP agent did not confirm mode selection", "acp_selection_unconfirmed")
+            return {
+                **state,
+                "modes": {**state["modes"], "currentModeId": current_mode},
+                "configOptions": updates.get("config_option_update", {}).get("configOptions"),
+            }
         response = await _request(self._stdin_writer, self._stdout_reader, self._next_id,
                                   "session/set_config_option",
                                   {"sessionId": session_id, "configId": capability["config_id"], "value": value},
-                                  timeout=timeout, on_request=self._handle_agent_request)
+                                  timeout=timeout, updates=updates, on_request=self._handle_agent_request)
         self._next_id += 1
-        updated = {**state, "configOptions": response.get("configOptions")}
+        # A full setter reply follows the notifications on the wire and supersedes them.
+        options = response.get("configOptions", updates.get("config_option_update", {}).get("configOptions"))
+        updated = {**state, "configOptions": options}
+        if "current_mode_update" in updates and isinstance(state.get("modes"), dict):
+            current_mode = updates["current_mode_update"].get("currentModeId")
+            updated["modes"] = {**state["modes"], "currentModeId": current_mode}
         selected = _parse_capabilities(updated)[category]
         if selected is None or selected.get("current") != value:
             raise AcpStdioError(f"ACP agent did not confirm {category} selection", "acp_selection_unconfirmed")
