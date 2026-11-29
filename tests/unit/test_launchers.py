@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -139,6 +140,20 @@ def _wait_for_listener_to_close(port: int) -> None:
     raise AssertionError(f"Launcher listener remained open on port {port} after shutdown")
 
 
+def _stop_launcher(process: subprocess.Popen[str], port: int) -> None:
+    if process.poll() is None:
+        process.send_signal(signal.CTRL_BREAK_EVENT)
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=10)
+    if process.stdout:
+        process.stdout.close()
+    assert process.poll() is not None
+    _wait_for_listener_to_close(port)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Exercises the Windows PowerShell launcher")
 def test_powershell_launcher_serves_fake_agent_from_external_directory(tmp_path: Path):
     """The launcher resolves config before entering the checkout and stops cleanly."""
@@ -212,14 +227,75 @@ def test_powershell_launcher_serves_fake_agent_from_external_directory(tmp_path:
             for message in sessions
         )
     finally:
-        if process.poll() is None:
-            process.send_signal(signal.CTRL_BREAK_EVENT)
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                process.wait(timeout=10)
-        if process.stdout:
-            process.stdout.close()
-        assert process.poll() is not None
-        _wait_for_listener_to_close(port)
+        _stop_launcher(process, port)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Exercises the Windows PowerShell launcher")
+@pytest.mark.parametrize("runtime", ["venv", "prepared-python"])
+def test_powershell_launcher_uses_fallback_runtime_without_uv(tmp_path: Path, runtime: str):
+    """The checkout venv and prepared Python paths start a fake ACP agent."""
+    launcher_root = tmp_path / f"{runtime} launcher"
+    launcher_root.mkdir()
+    shutil.copy2(ROOT / "acpbox.ps1", launcher_root / "acpbox.ps1")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    script = tmp_path / "fake_acp_agent.py"
+    trace = tmp_path / "trace.jsonl"
+    config = tmp_path / "config.yaml"
+    port = _available_loopback_port()
+    wrapper = (
+        launcher_root / ".venv" / "Scripts" / "python.cmd"
+        if runtime == "venv"
+        else tmp_path / "prepared-python" / "python.cmd"
+    )
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(f'@echo off\r\n"{sys.executable}" %*\r\n', encoding="utf-8")
+    script.write_text(_FAKE_AGENT, encoding="utf-8")
+    config.write_text(
+        "\n".join([
+            "acp:",
+            "  command:",
+            f"    - {json.dumps(sys.executable)}",
+            f"    - {json.dumps(str(script))}",
+            "  env:",
+            f"    FAKE_ACP_TRACE: {json.dumps(str(trace))}",
+            f"  workspace: {json.dumps(str(workspace))}",
+            "  stderr: pipe",
+            "gateway:",
+            '  host: "127.0.0.1"',
+            f"  port: {port}",
+            "  workers: 1",
+        ]),
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    for name in list(environment):
+        if name.startswith("ACPBOX_"):
+            environment.pop(name)
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    environment["PATH"] = os.pathsep.join([str(wrapper.parent), str(system32)])
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    process = subprocess.Popen(
+        [
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(launcher_root / "acpbox.ps1"),
+            "-ConfigPath",
+            str(config),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        models = _wait_for_json(f"http://127.0.0.1:{port}/v1/models", process)
+        assert [model["id"] for model in models["data"]] == ["launcher-fake-model"]
+    finally:
+        _stop_launcher(process, port)
