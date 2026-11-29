@@ -66,22 +66,25 @@ pip install acpbox
 acpbox --config ./config.yaml
 ```
 
-**Git clone** - develop or pin to a revision.
+**Git clone (recommended for local ACP agents)** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
 
 ```bash
 git clone https://github.com/EvilFreelancer/acpbox
 cd acpbox
 cp config.example.yaml config.yaml
 # edit config.yaml
-pip install -e .
-acpbox --config ./config.yaml
+./acpbox.sh
 ```
 
-From a checkout without the console script, after `pip install -r requirements.txt`:
+On Windows PowerShell:
 
-```bash
-python -m acpbox.main --config ./config.yaml
+```powershell
+.\acpbox.ps1
 ```
+
+The launchers prefer `uv run --locked -- acpbox`, then the checkout's `.venv`, then a prepared Python 3.11+ environment that already contains ACPBox. They do not install packages into a global Python environment. Use `-ConfigPath` in PowerShell or `--config` in the shell launcher to select another YAML file; a relative path is resolved from the directory where the launcher was invoked. On Windows PowerShell 5.1, if execution policy blocks the script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\acpbox.ps1` once or follow your organization's policy.
+
+Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows and WSL. Their virtual environments are not interchangeable. Docker and Docker Compose remain supported for container deployment; see [docs/deployment.md](docs/deployment.md).
 
 1. **Config** – Copy `config.example.yaml` to `config.yaml` and adjust. Every option can also be set via environment (see `.env.example`).
 

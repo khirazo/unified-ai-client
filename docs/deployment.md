@@ -1,7 +1,22 @@
 # Deployment
 
-## Docker image (acpbox only)
+## Host startup from a checkout
 
+For local development and local ACP agents, run ACPBox directly on the host. This preserves the selected agent's existing installation, authentication, and local state. From the repository root, copy `config.example.yaml` to `config.yaml`, configure `acp.command`, and start one of the launchers:
+
+```powershell
+.\acpbox.ps1
+```
+
+```bash
+./acpbox.sh
+```
+
+The launchers require a configuration file, set `ACPBOX_CONFIG_PATH` to its absolute path, and run in the foreground. They select `uv run --locked -- acpbox` first, then the checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. They never install packages into global Python. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher. Relative config paths are resolved before the launcher changes to the repository root.
+
+For a shared Windows and WSL checkout, use separate checkouts or set a different `UV_PROJECT_ENVIRONMENT` on each platform. Do not reuse a Windows virtual environment from WSL or the reverse. If an existing environment is incompatible, stop ACPBox and remove only that platform's environment directory, then rerun the launcher with `uv`.
+
+## Docker image (acpbox only)
 Build from the repository root:
 
 ```bash
