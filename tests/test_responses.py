@@ -73,3 +73,17 @@ def test_get_response_not_implemented(client):
     r = client.get("/v1/responses/resp_any")
     assert r.status_code == 501
     assert "not implemented" in r.json()["error"]["message"].lower() or "not stored" in r.json()["error"]["message"].lower()
+def test_responses_passes_model_and_reasoning_effort(client, monkeypatch):
+    """Responses reasoning effort selects the agent's advertised thought level."""
+    seen = {}
+
+    async def run(**kwargs):
+        seen.update(kwargs)
+        return ("ok", "end_turn", [])
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/responses", json={"model": "model-a", "input": "hello",
+                                                  "reasoning": {"effort": "high"}})
+    assert response.status_code == 200
+    assert seen["model_id"] == "model-a"
+    assert seen["effort"] == "high"

@@ -133,6 +133,70 @@ def _serialize_prompt_blocks(blocks: Sequence[TextContentBlock | dict[str, Any]]
     return serialized
 
 
+def _parse_capabilities(result: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
+    """Extract advertised select options and legacy mode state from a new session."""
+    capabilities: dict[str, dict[str, Any] | None] = {"mode": None, "model": None, "effort": None}
+    categories = {"mode": "mode", "model": "model", "thought_level": "effort"}
+    config_options = result.get("configOptions")
+    if isinstance(config_options, list):
+        for option in config_options:
+            if not isinstance(option, dict) or option.get("type") != "select":
+                continue
+            category = categories.get(option.get("category")) if isinstance(option.get("category"), str) else None
+            option_id = option.get("id")
+            if not category or capabilities[category] is not None or not isinstance(option_id, str) or not option_id:
+                continue
+            entries = option.get("options")
+            if not isinstance(entries, list):
+                continue
+            choices: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                candidates = entry.get("options") if isinstance(entry.get("options"), list) else [entry]
+                for candidate in candidates:
+                    if not isinstance(candidate, dict):
+                        continue
+                    value = candidate.get("value")
+                    if not isinstance(value, str) or not value or value in seen:
+                        continue
+                    choice = {"id": value}
+                    for key in ("name", "description"):
+                        if isinstance(candidate.get(key), str):
+                            choice[key] = candidate[key]
+                    choices.append(choice)
+                    seen.add(value)
+            if choices:
+                current = option.get("currentValue")
+                capabilities[category] = {"source": "config_options", "config_id": option_id,
+                                          "current": current if isinstance(current, str) else None,
+                                          "options": choices}
+    modes = result.get("modes")
+    if capabilities["mode"] is None and isinstance(modes, dict):
+        available = modes.get("availableModes")
+        choices = []
+        seen = set()
+        if isinstance(available, list):
+            for entry in available:
+                if not isinstance(entry, dict):
+                    continue
+                value = entry.get("id")
+                if not isinstance(value, str) or not value or value in seen:
+                    continue
+                choice = {"id": value}
+                for key in ("name", "description"):
+                    if isinstance(entry.get(key), str):
+                        choice[key] = entry[key]
+                choices.append(choice)
+                seen.add(value)
+        if choices:
+            current = modes.get("currentModeId")
+            capabilities["mode"] = {"source": "legacy_modes", "current": current if isinstance(current, str) else None,
+                                    "options": choices}
+    return capabilities
+
+
 async def _request(
     writer: asyncio.StreamWriter,
     reader: asyncio.StreamReader,
@@ -140,6 +204,7 @@ async def _request(
     method: str,
     params: dict[str, Any] | None,
     timeout: float = 120.0,
+    updates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Send JSON-RPC request and wait for response with same id. Raises on error or timeout."""
     req = {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}}
@@ -160,6 +225,8 @@ async def _request(
                 raise _agent_error(msg["error"])
             return msg.get("result") or {}
         if "method" in msg:
+            if updates is not None and msg.get("method") == "session/update" and "id" not in msg:
+                updates.append(msg.get("params"))
             logger.debug("Unexpected notification while waiting for response: %s", msg.get("method"))
         continue
 
@@ -179,10 +246,16 @@ class AcpRunner:
         stderr_mode: Literal["inherit", "pipe", "devnull"] = "inherit",
         stderr_pipe_split: bool = False,
         permission_policy: Literal["deny", "allow_once"] = "deny",
+        mode: str | None = None,
+        default_effort: str | None = None,
+        router_model: str | None = None,
     ) -> None:
         if permission_policy not in ("deny", "allow_once"):
             raise ValueError("Invalid ACP permission policy")
         self._permission_policy = permission_policy
+        self._mode = mode
+        self._default_effort = default_effort
+        self._router_model = router_model
         self._command = command
         self._env = dict(os.environ) | env
         self._workspace_dir = _resolved_workspace_dir(workspace)
@@ -303,6 +376,27 @@ class AcpRunner:
                 await self._recover_interrupted()
                 raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
 
+    async def get_capabilities(self) -> dict[str, dict[str, Any] | None]:
+        """Discover mode, model and effort in a fresh session without changing it."""
+        async with self._lock:
+            try:
+                await self._restart_if_needed()
+                if not self._stdin_writer or not self._stdout_reader:
+                    raise AcpStdioError("ACP process not started")
+                await self._do_initialize()
+                result = await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/new",
+                                        {"cwd": self._workspace_dir, "mcpServers": []}, timeout=30.0)
+                self._next_id += 1
+                if not isinstance(result.get("sessionId"), str) or not result["sessionId"]:
+                    raise AcpStdioError("session/new did not return sessionId")
+                return _parse_capabilities(result)
+            except (AcpStdioError, asyncio.CancelledError):
+                await self._recover_interrupted()
+                raise
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                await self._recover_interrupted()
+                raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+
     async def _get_agent_models_unsafe(self) -> list[str]:
         if not self._stdin_writer or not self._stdout_reader:
             raise AcpStdioError("ACP process not started")
@@ -316,30 +410,79 @@ class AcpRunner:
             timeout=30.0,
         )
         self._next_id += 1
-        agent_name: str | None = None
-        modes = new_result.get("modes")
-        if isinstance(modes, dict):
-            available = modes.get("availableModes")
-            if isinstance(available, list) and len(available) > 0:
-                ids = []
-                for m in available:
-                    if isinstance(m, dict) and m.get("id"):
-                        ids.append(str(m["id"]))
-                if ids:
-                    return ids
-        return [agent_name or "default"]
+        models = _parse_capabilities(new_result)["model"]
+        if self._router_model is not None:
+            if models is not None:
+                raise AcpStdioError("Configured router conflicts with an agent model selector", "acp_router_conflict")
+            return [self._router_model]
+        return [option["id"] for option in models["options"]] if models else []
+
+    async def _select_turn_configuration(
+        self, session_id: str, state: dict[str, Any], mode_id: str | None, model_id: str | None,
+        effort: str | None, timeout: float,
+    ) -> None:
+        mode = self._mode if mode_id is None else mode_id
+        state = await self._select_session_option(session_id, state, "mode", mode, timeout)
+        if model_id is not None:
+            models = _parse_capabilities(state)["model"]
+            if self._router_model is not None:
+                if models is not None:
+                    raise AcpStdioError("Configured router conflicts with an agent model selector", "acp_router_conflict")
+                if model_id != self._router_model:
+                    raise AcpStdioError("Requested model is unavailable", "invalid_model")
+            else:
+                state = await self._select_session_option(session_id, state, "model", model_id, timeout)
+        selected_effort = self._default_effort if effort is None else effort
+        await self._select_session_option(session_id, state, "effort", selected_effort, timeout)
+
+    async def _select_session_option(
+        self, session_id: str, state: dict[str, Any], category: str, value: str | None, timeout: float,
+    ) -> dict[str, Any]:
+        """Set and verify an advertised option, returning the updated session state."""
+        if value is None:
+            return state
+        capability = _parse_capabilities(state)[category]
+        if capability is None or value not in [item["id"] for item in capability["options"]]:
+            raise AcpStdioError(f"Requested {category} is unavailable", f"invalid_{category}")
+        if capability["source"] == "legacy_modes":
+            updates: list[dict[str, Any]] = []
+            await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/set_mode",
+                           {"sessionId": session_id, "modeId": value}, timeout=timeout, updates=updates)
+            self._next_id += 1
+            # Legacy mode replies do not confirm whether config options changed.
+            updated_options = None
+            for params in updates:
+                if not isinstance(params, dict) or params.get("sessionId") != session_id:
+                    continue
+                update = params.get("update")
+                if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
+                    updated_options = update.get("configOptions")
+            return {**state, "configOptions": updated_options}
+        response = await _request(self._stdin_writer, self._stdout_reader, self._next_id,
+                                  "session/set_config_option",
+                                  {"sessionId": session_id, "configId": capability["config_id"], "value": value},
+                                  timeout=timeout)
+        self._next_id += 1
+        updated = {**state, "configOptions": response.get("configOptions")}
+        selected = _parse_capabilities(updated)[category]
+        if selected is None or selected.get("current") != value:
+            raise AcpStdioError(f"ACP agent did not confirm {category} selection", "acp_selection_unconfirmed")
+        return updated
 
     async def run_turn(
         self,
         prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
         mode_id: str | None = None,
         request_timeout: float = 300.0,
+        *,
+        model_id: str | None = None,
+        effort: str | None = None,
     ) -> tuple[str, str, list[dict[str, Any]]]:
         """Run one turn: session/new -> [session/set_mode] -> session/prompt. Serialized with _lock."""
         async with self._lock:
             try:
                 await self._restart_if_needed()
-                return await self._run_turn_unsafe(prompt_blocks, mode_id, request_timeout)
+                return await self._run_turn_unsafe(prompt_blocks, mode_id, request_timeout, model_id, effort)
             except asyncio.TimeoutError as exc:
                 await self._recover_interrupted()
                 raise AcpStdioError("ACP request timeout", "acp_timeout") from exc
@@ -360,6 +503,8 @@ class AcpRunner:
         prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
         mode_id: str | None,
         request_timeout: float,
+        model_id: str | None,
+        effort: str | None,
     ) -> tuple[str, str, list[dict[str, Any]]]:
         if not self._stdin_writer or not self._stdout_reader:
             raise AcpStdioError("ACP process not started")
@@ -378,7 +523,9 @@ class AcpRunner:
         if not session_id:
             raise AcpStdioError("session/new did not return sessionId")
         self._active_session = session_id
-        if mode_id:
+        if model_id is not None or effort is not None or self._mode is not None or self._default_effort is not None:
+            await self._select_turn_configuration(session_id, new_result, mode_id, model_id, effort, request_timeout)
+        elif mode_id:
             await _request(
                 self._stdin_writer,
                 self._stdout_reader,
@@ -440,6 +587,9 @@ class AcpRunner:
         prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
         mode_id: str | None = None,
         request_timeout: float = 300.0,
+        *,
+        model_id: str | None = None,
+        effort: str | None = None,
     ) -> AsyncGenerator[TurnStreamEvent, None]:
         """
         Same as run_turn but yield:
@@ -451,7 +601,7 @@ class AcpRunner:
             completed = False
             try:
                 await self._restart_if_needed()
-                async for ev in self._run_turn_stream_unsafe(prompt_blocks, mode_id, request_timeout):
+                async for ev in self._run_turn_stream_unsafe(prompt_blocks, mode_id, request_timeout, model_id, effort):
                     if ev[0] == "done":
                         completed = True
                     yield ev
@@ -469,6 +619,8 @@ class AcpRunner:
         prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
         mode_id: str | None,
         request_timeout: float,
+        model_id: str | None,
+        effort: str | None,
     ) -> AsyncGenerator[TurnStreamEvent, None]:
         if not self._stdin_writer or not self._stdout_reader:
             raise AcpStdioError("ACP process not started")
@@ -487,7 +639,9 @@ class AcpRunner:
         if not session_id:
             raise AcpStdioError("session/new did not return sessionId")
         self._active_session = session_id
-        if mode_id:
+        if model_id is not None or effort is not None or self._mode is not None or self._default_effort is not None:
+            await self._select_turn_configuration(session_id, new_result, mode_id, model_id, effort, request_timeout)
+        elif mode_id:
             await _request(
                 self._stdin_writer,
                 self._stdout_reader,

@@ -29,6 +29,8 @@ router_sessions = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
 @router_responses.post("", response_model=CreateResponseBody)
 async def create_response(body: CreateResponseRequest, request: Request) -> CreateResponseBody:
     """POST /v1/responses: use per-worker ACP runner, session/prompt, return response."""
+    if body.reasoning and body.reasoning.mode is not None:
+        raise HTTPException(status_code=400, detail=openai_error_body("reasoning.mode is not supported", "invalid_input"))
     chat_id = chat_id_or_new(body.chat_id)
     if isinstance(body.input, str):
         input_payload: str | list = body.input
@@ -47,11 +49,12 @@ async def create_response(body: CreateResponseRequest, request: Request) -> Crea
     try:
         text, _stop_reason, acp_updates = await runner.run_turn(
             prompt_blocks=prompt_blocks,
-            mode_id=body.model or None,
+            model_id=body.model,
+            effort=body.reasoning.effort if body.reasoning else None,
         )
     except AcpStdioError as e:
         raise HTTPException(
-            status_code=503,
+            status_code=400 if e.code in ("invalid_model", "invalid_effort") else 503,
             detail=openai_error_body(str(e), e.code),
         ) from e
     response_id = new_response_id()

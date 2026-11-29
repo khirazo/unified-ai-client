@@ -27,6 +27,7 @@ class CreateChatCompletionRequest(BaseModel):
     temperature: float | None = None
     top_p: float | None = None
     metadata: dict[str, Any] | None = None
+    reasoning_effort: str | None = None
 
 
 class ChatCompletionChoiceMessage(BaseModel):
@@ -64,12 +65,18 @@ class ResponseInputItem(BaseModel):
     content: list[dict[str, Any]] | str | None = None
 
 
+class ResponseReasoning(BaseModel):
+    effort: str | None = None
+    mode: str | None = None
+
+
 class CreateResponseRequest(BaseModel):
     model: str
     input: str | list[ResponseInputItem]
     instructions: str | None = None
     chat_id: str | None = None  # Extension: session id for stateful continuity
     metadata: dict[str, Any] | None = None
+    reasoning: ResponseReasoning | None = None
 
 
 class ResponseOutputMessageContent(BaseModel):

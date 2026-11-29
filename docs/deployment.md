@@ -44,7 +44,7 @@ Example pattern:
 1. Use the **acpbox** image as base, or a Python image with **acpbox** and your ACP agent installed.
 2. Set `acp.command` (or `ACPBOX_ACP_COMMAND`) to the agent command, e.g. `["opencode", "acp"]` or `["python", "-m", "my_agent"]`.
 3. Set `acp.env` and optionally `acp.workspace` (**`ACPBOX_ACP_WORKSPACE`**) if needed.
-4. The list of models in `GET /v1/models` comes from the agent (session/new -> modes.availableModes), not from config.
+4. `GET /v1/models` lists the agent's model selector options or an explicitly configured router ID. ACP mode is configured separately.
 5. Run **acpbox** as the container CMD (image default). Set **`ACPBOX_GATEWAY_WORKERS=N`** (or **`gateway.workers`**) for N ACP binary instances.
 
 Example Dockerfile (**acpbox** + OpenCode ACP in one image):

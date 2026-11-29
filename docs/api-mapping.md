@@ -6,12 +6,14 @@ When the agent returns the SDK-defined authentication-required error, requests r
 
 ## Models (OpenAI) <- agent modes
 
-The list of "models" is the list of **agent operating modes** (ACP `session/new` response: `modes.availableModes[].id`). For example OpenCode reports `plan` and `build`. The gateway spawns the agent, calls `initialize` and `session/new`, and exposes these mode ids as OpenAI models.
+The list of models comes from the ACP session's model configuration option, or an explicitly configured logical router model ID. Modes are separate from LLM models.
 
 | OpenAI | Gateway | Notes |
 |--------|---------|--------|
-| `GET /v1/models` | Spawn agent -> `initialize` -> `session/new` | Returns `data` = list of `{ id: modeId, object: "model", created, owned_by: "acp" }`. 503 if agent fails. |
-| `GET /v1/models/{model}` | Same | If `model` is in the agent's availableModes (or fallback from agentInfo.name), return one model object; else 404. |
+| `GET /v1/models` | Worker agent -> `session/new` | Returns advertised model IDs or the configured router ID. 503 if agent fails. |
+| `GET /v1/models/{model}` | Same | Returns the model if advertised; otherwise 404. |
+
+`GET /v1/agent/capabilities` reports agent-advertised mode, model and effort options and current values. Chat uses `reasoning_effort`; Responses uses `reasoning.effort`. `reasoning.mode` is not supported. This replaces the earlier behavior where `model` selected an ACP mode.
 
 ## Chat Completions (stateless)
 

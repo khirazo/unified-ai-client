@@ -26,8 +26,11 @@ gateway:
 | `env` | map string -> string | `{}` | Extra environment variables for the ACP process. Merged over current env. |
 | `workspace` | string | `./workspace` | Project directory for ACP `session/new` as `cwd` (resolved to absolute). Override with **`ACPBOX_ACP_WORKSPACE`**. Docker default `/workspace` (see Dockerfile). |
 | `permission_policy` | `deny` or `allow_once` | `deny` | Policy for ACP permission requests. `allow_once` automatically selects an offered one-time approval; if unavailable, the request is cancelled. Env: `ACPBOX_ACP_PERMISSION_POLICY`. |
+| `mode` | string or null | null | Optional agent mode selected per session. Env: `ACPBOX_ACP_MODE`. |
+| `default_effort` | string or null | null | Effort when the request omits one. Env: `ACPBOX_ACP_DEFAULT_EFFORT`. |
+| `router_model` | string or null | null | Explicit logical model ID for an agent router without a model selector. Env: `ACPBOX_ACP_ROUTER_MODEL`. |
 
-**Models:** The list of "models" in `GET /v1/models` is **not** configured here. The gateway gets it from the agent: it spawns the agent, calls `initialize` and `session/new`, and uses `modes.availableModes[].id` (e.g. OpenCode returns `plan`, `build`) as the model list.
+**Models:** `GET /v1/models` reports agent-advertised model configuration options, or the explicitly configured router model ID. Agent modes are not OpenAI model IDs.
 
 **Agent config:** The gateway detects the agent type from `acp.command` and manages its native config file for runtime permission changes via `/v1/agent/*` endpoints. The config file location depends on the agent type and `acp.workspace`. See [api-mapping.md](api-mapping.md) for details.
 

@@ -52,11 +52,12 @@ async def create_chat_completion(
     try:
         text, stop_reason, acp_updates = await runner.run_turn(
             prompt_blocks=prompt_blocks,
-            mode_id=body.model or None,
+            model_id=body.model,
+            effort=body.reasoning_effort,
         )
     except AcpStdioError as e:
         raise HTTPException(
-            status_code=503,
+            status_code=400 if e.code in ("invalid_model", "invalid_effort") else 503,
             detail=openai_error_body(str(e), e.code),
         ) from e
     return acp_aggregated_text_to_chat_completion(
@@ -79,7 +80,8 @@ async def _chat_completion_stream(
 
     agen = runner.run_turn_stream(
         prompt_blocks=prompt_blocks,
-        mode_id=body.model or None,
+        model_id=body.model,
+        effort=body.reasoning_effort,
     )
     aiter = agen.__aiter__()
     try:
@@ -89,7 +91,7 @@ async def _chat_completion_stream(
     except AcpStdioError as e:
         await aiter.aclose()
         raise HTTPException(
-            status_code=503,
+            status_code=400 if e.code in ("invalid_model", "invalid_effort") else 503,
             detail=openai_error_body(str(e), e.code),
         ) from e
     except BaseException:

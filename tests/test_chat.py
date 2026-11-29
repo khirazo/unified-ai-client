@@ -11,14 +11,49 @@ from tests.unit.test_acp_stdio import _make_runner
 
 
 @pytest.mark.asyncio
+async def test_capabilities_endpoint_exposes_fresh_agent_options(app, tmp_path):
+    """The management endpoint returns live model and mode capabilities."""
+    from acpbox.routes import agent_config
+
+    runner, _ = _make_runner(tmp_path, "capabilities")
+    await runner.start()
+    app.state.runner = runner
+    app.include_router(agent_config.router)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/v1/agent/capabilities")
+        assert response.status_code == 200
+        assert response.json()["model"]["current"] == "model-b"
+        assert response.json()["mode"]["source"] == "legacy_modes"
+    finally:
+        await runner.stop()
+
+
+def test_chat_passes_openai_model_and_effort_to_runner(client, monkeypatch):
+    """OpenAI model and reasoning effort are distinct ACP selection inputs."""
+    seen = {}
+
+    async def run(**kwargs):
+        seen.update(kwargs)
+        return ("ok", "end_turn", [])
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/chat/completions", json={"model": "model-a", "reasoning_effort": "high",
+                           "messages": [{"role": "user", "content": "hello"}]})
+    assert response.status_code == 200
+    assert seen["model_id"] == "model-a"
+    assert seen["effort"] == "high"
+
+
+@pytest.mark.asyncio
 async def test_stream_disconnect_releases_runner_for_next_http_request(app, tmp_path):
     """An ASGI client disconnect closes the interrupted turn and releases the worker."""
-    runner, _ = _make_runner(tmp_path, "stream_delay")
+    runner, _ = _make_runner(tmp_path, "stream_delay", router_model="router")
     await runner.start()
     app.state.runner = runner
     original_process = runner._proc
     events = asyncio.Queue()
-    body = json.dumps({"model": "ask", "messages": [{"role": "user", "content": "hello"}], "stream": True})
+    body = json.dumps({"model": "router", "messages": [{"role": "user", "content": "hello"}], "stream": True})
     await events.put({"type": "http.request", "body": body.encode(), "more_body": False})
     sent = []
 
@@ -44,7 +79,7 @@ async def test_stream_disconnect_releases_runner_for_next_http_request(app, tmp_
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await asyncio.wait_for(client.get("/v1/models"), 5)
         assert response.status_code == 200
-        assert [model["id"] for model in response.json()["data"]] == ["ask", "plan"]
+        assert [model["id"] for model in response.json()["data"]] == ["router"]
         assert runner._proc is not original_process
     finally:
         await runner.stop()

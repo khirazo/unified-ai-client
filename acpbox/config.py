@@ -67,6 +67,13 @@ class AcpConfig(BaseModel):
         default="deny",
         description="ACP permission request policy. Env: ACPBOX_ACP_PERMISSION_POLICY.",
     )
+    mode: str | None = Field(default=None, min_length=1, description="ACP mode. Env: ACPBOX_ACP_MODE.")
+    default_effort: str | None = Field(
+        default=None, min_length=1, description="Default effort. Env: ACPBOX_ACP_DEFAULT_EFFORT."
+    )
+    router_model: str | None = Field(
+        default=None, min_length=1, description="Explicit router model ID. Env: ACPBOX_ACP_ROUTER_MODEL."
+    )
 
 
 class GatewayConfig(BaseModel):
@@ -120,6 +127,10 @@ class Config(BaseModel):
             return None
 
         # ACP overrides
+        for key in ("mode", "default_effort", "router_model"):
+            raw = _env_get(f"ACPBOX_ACP_{key.upper()}", f"ACP_{key.upper()}")
+            if raw is not None and raw.strip():
+                acp_data[key] = raw.strip()
         permission_policy = _env_get("ACPBOX_ACP_PERMISSION_POLICY", "ACP_PERMISSION_POLICY")
         if permission_policy is not None:
             acp_data["permission_policy"] = permission_policy.strip().lower()

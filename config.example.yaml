@@ -9,6 +9,7 @@ acp:
   env: {}
   workspace: "./workspace"
   permission_policy: deny
+  # Optional: mode, default_effort, router_model (for agents with a model router).
 
 gateway:
   host: "0.0.0.0"

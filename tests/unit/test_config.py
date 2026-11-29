@@ -8,6 +8,26 @@ from pydantic import ValidationError
 from acpbox.config import Config, load_yaml_config
 
 
+def test_acp_selection_settings_from_environment(monkeypatch):
+    """Operators can select a mode, default effort and explicit router alias."""
+    monkeypatch.setenv("ACPBOX_ACP_MODE", "ask")
+    monkeypatch.setenv("ACPBOX_ACP_DEFAULT_EFFORT", "high")
+    monkeypatch.setenv("ACPBOX_ACP_ROUTER_MODEL", "bob-auto")
+    config = Config.load()
+    assert (config.acp.mode, config.acp.default_effort, config.acp.router_model) == ("ask", "high", "bob-auto")
+
+
+def test_empty_selection_environment_preserves_yaml(monkeypatch, tmp_path):
+    """Empty Compose overrides do not erase configured mode and router values."""
+    path = tmp_path / "config.yaml"
+    path.write_text("acp:\n  mode: ask\n  router_model: bob-auto\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_ACP_MODE", "")
+    monkeypatch.setenv("ACPBOX_ACP_ROUTER_MODEL", "")
+    config = Config.load(path)
+    assert config.acp.mode == "ask"
+    assert config.acp.router_model == "bob-auto"
+
+
 def test_permission_policy_defaults_to_deny(monkeypatch):
     monkeypatch.delenv("ACPBOX_ACP_PERMISSION_POLICY", raising=False)
     monkeypatch.delenv("ACP_PERMISSION_POLICY", raising=False)

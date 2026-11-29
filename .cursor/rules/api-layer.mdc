@@ -12,8 +12,8 @@ Covers `acpbox/routes/`, `acpbox/schemas.py`, `acpbox/errors.py`, and the app fa
 
 | Method and path | Router | Behavior |
 |---|---|---|
-| `GET /v1/models` | `routes/models.py` | Agent modes from `runner.get_agent_models()`; 503 on `AcpStdioError` |
-| `GET /v1/models/{model_id}` | `routes/models.py` | The model if it is one of the modes, else 404 `not_found` |
+| `GET /v1/models` | `routes/models.py` | Agent model options or configured router ID; 503 on `AcpStdioError` |
+| `GET /v1/models/{model_id}` | `routes/models.py` | The model if advertised, else 404 `not_found` |
 | `POST /v1/chat/completions` | `routes/chat.py` | `run_turn` -> `chat.completion` with optional `acp.steps`; `stream: true` -> SSE from `run_turn_stream` |
 | `POST /v1/responses` | `routes/responses.py` | `run_turn` -> `response` with `chat_id` and optional `acp.steps`; no streaming |
 | `GET /v1/responses/{response_id}` | `routes/responses.py` | 501, responses are not stored |

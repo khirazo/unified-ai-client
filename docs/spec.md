@@ -20,15 +20,15 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 - **Workspace**: `acp.workspace` / **`ACPBOX_ACP_WORKSPACE`** is resolved to an absolute path and sent as the ACP `session/new` **`cwd`** (project root for the agent). Defaults: `./workspace` (repo dir `workspace/` with a `.gitignore` that ignores all files except itself); Docker uses **`/workspace`** and Compose mounts `./workspace` there.
 - **Permission requests**: `acp.permission_policy` defaults to `deny`; `allow_once` automatically selects an agent-offered one-time approval. This is separate from native agent configuration.
 - **Authentication errors**: the SDK-defined authentication-required error is reported as `acp_auth_required` without exposing agent-provided error details. A failure during worker startup prevents the HTTP server from becoming available.
-- **Models list**: `GET /v1/models` uses the worker's ACP process: `initialize` (once per process) and `session/new`, reads **agent modes** from the response: `modes.availableModes[].id` (e.g. OpenCode returns `plan`, `build`). These mode ids are exposed as OpenAI "models". If the agent does not report modes, the gateway uses `agentInfo.name` from `initialize` or `"default"`. On agent failure, the gateway returns 503.
+- **Models list**: `GET /v1/models` reads the agent's model selector or an explicitly configured router model ID. ACP mode is configured separately. On agent failure, the gateway returns 503.
 - **Dependencies**: The app is served with **uvicorn** (in `requirements.txt`). For production, run with `uvicorn ... --workers N` to get N ACP instances.
 
 ## API Mapping (summary)
 
 | OpenAI endpoint | Gateway behavior |
 |-----------------|------------------|
-| `GET /v1/models` | Use worker's ACP process: initialize (if needed), session/new -> `modes.availableModes`; return those ids as models. 503 if agent fails. |
-| `GET /v1/models/{id}` | Same; return one model if id is in the agent's mode list; else 404. |
+| `GET /v1/models` | Use worker's ACP process to discover model options or the configured router ID. 503 if agent fails. |
+| `GET /v1/models/{id}` | Same; return one model if advertised; else 404. |
 | `POST /v1/chat/completions` | Use worker's ACP process: session/new -> optional session/set_mode -> session/prompt -> aggregate agent text from session/update -> return OpenAI chat completion with optional JSON **`acp.steps`** (summarized reasoning + commands when `stream: false`), or **SSE** when `stream: true` (raw **`acp`** per chunk; terminal `data: [DONE]`). |
 | `POST /v1/responses` | Same as above; optional `chat_id` for client continuity; optional **`acp.steps`** like chat non-stream. |
 | `DELETE /v1/responses/{id}`, `DELETE /v1/sessions/{id}` | Gateway-only session store; no ACP call. |

@@ -80,18 +80,51 @@ for line in sys.stdin:
             print("not-json", flush=True)
             continue
         session_number += 1
+        config_options = []
+        if scenario in ("capabilities", "unconfirmed", "legacy_update", "foreign_update"):
+            config_options = [
+                {"id": "model-key", "category": "model", "type": "select", "name": "Model",
+                 "currentValue": "model-b", "options": [
+                     {"group": "Models", "options": [{"value": "model-a", "name": "Model A"},
+                                                       {"value": "model-b", "name": "Model B"}]}]},
+                {"id": "effort-key", "category": "thought_level", "type": "select", "name": "Effort",
+                 "currentValue": "high", "options": [{"value": "low", "name": "Low"},
+                                                          {"value": "high", "name": "High"}]},
+            ]
+        if scenario == "mode_option":
+            config_options = [
+                {"id": "mode-key", "category": "mode", "type": "select", "name": "Mode",
+                 "currentValue": "review", "options": [{"value": "review", "name": "Review"}]},
+                {"id": "other", "category": "other", "type": "select", "options": [{"value": "fake"}]},
+                {"id": "invalid", "category": "model", "type": "select", "options": [{"value": 42}]},
+            ]
         write(
             {
                 "jsonrpc": "2.0",
                 "id": message["id"],
                 "result": {
                     "sessionId": f"session-{session_number}",
+                    "configOptions": config_options,
                     "modes": {"availableModes": [{"id": "ask"}, {"id": "plan"}]},
                 },
             }
         )
     elif method == "session/set_mode":
+        if scenario in ("legacy_update", "foreign_update"):
+            write({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "another-session" if scenario == "foreign_update" else message["params"]["sessionId"], "update": {
+                    "sessionUpdate": "config_option_update", "configOptions": config_options}}})
         write({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+    elif method == "session/set_config_option":
+        config_id = message["params"]["configId"]
+        value = message["params"]["value"]
+        if config_id == "model-key":
+            if scenario != "unconfirmed":
+                config_options[0]["currentValue"] = value
+            config_options[1]["options"] = [{"value": "high", "name": "High"}]
+        elif config_id == "effort-key":
+            config_options[1]["currentValue"] = value
+        write({"jsonrpc": "2.0", "id": message["id"], "result": {"configOptions": config_options}})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
         if scenario == "stderr_flood":
@@ -158,6 +191,145 @@ def _read_trace(trace: Path) -> list[dict]:
 
 class TestAcpRunner:
     @pytest.mark.asyncio
+    async def test_router_alias_is_advertised_and_does_not_select_llm(self, tmp_path: Path):
+        """An explicitly configured router alias uses the agent's routed model."""
+        runner, trace = _make_runner(tmp_path, router_model="bob-auto")
+        await runner.start()
+        try:
+            assert await runner.get_agent_models() == ["bob-auto"]
+            await runner.run_turn([{"type": "text", "text": "hello"}], model_id="bob-auto")
+        finally:
+            await runner.stop()
+        assert not any(m.get("method") == "session/set_config_option" for m in _read_trace(trace))
+
+    @pytest.mark.asyncio
+    async def test_router_alias_does_not_hide_selectable_models(self, tmp_path: Path):
+        """A router alias conflicting with an advertised selector is rejected."""
+        runner, _ = _make_runner(tmp_path, "capabilities", router_model="bob-auto")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="router"):
+                await runner.get_agent_models()
+        finally:
+            await runner.stop()
+    @pytest.mark.asyncio
+    async def test_foreign_session_update_does_not_authorize_model(self, tmp_path: Path):
+        """An unrelated session's update cannot validate a model choice."""
+        runner, trace = _make_runner(tmp_path, "foreign_update")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="model"):
+                await runner.run_turn([{"type": "text", "text": "hello"}], mode_id="ask", model_id="model-a")
+        finally:
+            await runner.stop()
+        assert not any(m.get("method") == "session/prompt" for m in _read_trace(trace))
+    @pytest.mark.asyncio
+    async def test_legacy_mode_update_supplies_fresh_model_options(self, tmp_path: Path):
+        """A session's config update received during legacy mode selection is used."""
+        runner, trace = _make_runner(tmp_path, "legacy_update")
+        await runner.start()
+        try:
+            result = await runner.run_turn([{"type": "text", "text": "hello"}],
+                                           mode_id="ask", model_id="model-a", effort="high")
+            assert result[0] == "reply session-1"
+        finally:
+            await runner.stop()
+        assert any(m.get("method") == "session/prompt" for m in _read_trace(trace))
+    @pytest.mark.asyncio
+    async def test_turn_selects_model_then_effort_using_updated_capabilities(self, tmp_path: Path):
+        """The agent receives verified model and effort before the prompt."""
+        runner, trace = _make_runner(tmp_path, "capabilities")
+        await runner.start()
+        try:
+            await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a", effort="high")
+        finally:
+            await runner.stop()
+        requests = [m for m in _read_trace(trace) if m.get("method")]
+        assert [m["method"] for m in requests] == ["initialize", "session/new", "session/set_config_option",
+                                                   "session/set_config_option", "session/prompt"]
+        assert [(m["params"]["configId"], m["params"]["value"]) for m in requests[2:4]] == [
+            ("model-key", "model-a"), ("effort-key", "high")]
+
+    @pytest.mark.asyncio
+    async def test_unavailable_effort_never_sends_prompt(self, tmp_path: Path):
+        """An effort removed by model selection is rejected before prompting."""
+        runner, trace = _make_runner(tmp_path, "capabilities")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="effort"):
+                await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a", effort="low")
+        finally:
+            await runner.stop()
+        assert not any(m.get("method") == "session/prompt" for m in _read_trace(trace))
+
+    @pytest.mark.asyncio
+    async def test_unconfirmed_model_never_sends_prompt(self, tmp_path: Path):
+        """A successful setter without a matching current value is not accepted."""
+        runner, trace = _make_runner(tmp_path, "unconfirmed")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="confirm"):
+                await runner.run_turn([{"type": "text", "text": "hello"}], model_id="model-a")
+        finally:
+            await runner.stop()
+        assert not any(m.get("method") == "session/prompt" for m in _read_trace(trace))
+
+    @pytest.mark.asyncio
+    async def test_stream_selects_model_and_effort_before_prompt(self, tmp_path: Path):
+        """Streaming uses the same verified selections as non-streaming turns."""
+        runner, trace = _make_runner(tmp_path, "capabilities")
+        await runner.start()
+        try:
+            events = [event async for event in runner.run_turn_stream(
+                [{"type": "text", "text": "hello"}], model_id="model-a", effort="high")]
+        finally:
+            await runner.stop()
+        assert events[-1] == ("done", "end_turn")
+        methods = [m["method"] for m in _read_trace(trace) if m.get("method")]
+        assert methods == ["initialize", "session/new", "session/set_config_option",
+                           "session/set_config_option", "session/prompt"]
+    @pytest.mark.asyncio
+    async def test_capabilities_report_models_effort_and_legacy_modes(self, tmp_path: Path):
+        """A fresh session reports selectable models, effort, and legacy modes separately."""
+        runner, _ = _make_runner(tmp_path, "capabilities")
+        await runner.start()
+        try:
+            capabilities = await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert capabilities["model"]["current"] == "model-b"
+        assert [item["id"] for item in capabilities["model"]["options"]] == ["model-a", "model-b"]
+        assert capabilities["effort"]["current"] == "high"
+        assert [item["id"] for item in capabilities["effort"]["options"]] == ["low", "high"]
+        assert capabilities["mode"]["source"] == "legacy_modes"
+        assert [item["id"] for item in capabilities["mode"]["options"]] == ["ask", "plan"]
+
+    @pytest.mark.asyncio
+    async def test_capabilities_do_not_invent_models_or_effort(self, tmp_path: Path):
+        """Missing configuration options remain unavailable rather than becoming defaults."""
+        runner, _ = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            capabilities = await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert capabilities["model"] is None
+        assert capabilities["effort"] is None
+
+    @pytest.mark.asyncio
+    async def test_capabilities_prefer_mode_option_and_ignore_invalid_values(self, tmp_path: Path):
+        """Modern mode configuration takes priority and malformed IDs are not advertised."""
+        runner, _ = _make_runner(tmp_path, "mode_option")
+        await runner.start()
+        try:
+            capabilities = await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert capabilities["mode"]["source"] == "config_options"
+        assert capabilities["mode"]["current"] == "review"
+        assert capabilities["mode"]["options"] == [{"id": "review", "name": "Review"}]
+        assert capabilities["model"] is None
+    @pytest.mark.asyncio
     async def test_startup_authentication_error_gives_safe_remediation(self, tmp_path: Path):
         runner, _ = _make_runner(tmp_path, "auth_initialize")
         with pytest.raises(AcpStdioError) as exc:
@@ -201,7 +373,7 @@ class TestAcpRunner:
                 await runner.start()
             await runner.start()
             assert len([m for m in _read_trace(trace) if m.get("method") == "initialize"]) == 2
-            assert await runner.get_agent_models() == ["ask", "plan"]
+            assert await runner.get_agent_models() == []
         finally:
             await runner.stop()
 
@@ -239,7 +411,7 @@ class TestAcpRunner:
             stream = runner.run_turn_stream([{"type": "text", "text": "test"}])
             assert (await anext(stream))[0] == "text"
             await stream.aclose()
-            assert await asyncio.wait_for(runner.get_agent_models(), 5) == ["ask", "plan"]
+            assert await asyncio.wait_for(runner.get_agent_models(), 5) == []
         finally:
             await runner.stop()
     @pytest.mark.asyncio
@@ -277,7 +449,7 @@ class TestAcpRunner:
         runner, trace = _make_runner(tmp_path, permission_policy="allow_once")
         await runner.start()
         try:
-            assert await runner.get_agent_models() == ["ask", "plan"]
+            assert await runner.get_agent_models() == []
             first = await runner.run_turn([{"type": "text", "text": "first"}], mode_id="ask")
             second = await runner.run_turn([{"type": "text", "text": "second"}], mode_id="ask")
         finally:
