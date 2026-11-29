@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from collections.abc import AsyncGenerator
@@ -57,7 +58,13 @@ async def _read_message(stream: asyncio.StreamReader) -> dict[str, Any] | None:
         ) from e
     if not line.strip():
         return None
-    return json.loads(line.decode("utf-8").strip())
+    try:
+        message = json.loads(line.decode("utf-8").strip())
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AcpStdioError("Invalid JSON-RPC message from ACP agent") from exc
+    if not isinstance(message, dict):
+        raise AcpStdioError("Invalid JSON-RPC message from ACP agent")
+    return message
 
 
 # Heuristic for stderr_pipe_split: route these to process stderr, rest to stdout.
@@ -116,6 +123,16 @@ def _subprocess_stderr_arg(mode: str) -> int | None:
 def _resolved_workspace_dir(workspace: str) -> str:
     """Absolute path for ACP session/new cwd."""
     return str(Path(workspace).expanduser().resolve())
+
+
+def _resolve_command(command: list[str], env: dict[str, str]) -> list[str]:
+    """Resolve a bare executable with the subprocess environment's PATH."""
+    if not command or os.path.dirname(command[0]):
+        return list(command)
+    resolved = shutil.which(command[0], path=env.get("PATH"))
+    if not resolved:
+        return list(command)
+    return [resolved, *command[1:]]
 
 
 def _serialize_prompt_blocks(blocks: Sequence[TextContentBlock | dict[str, Any]]) -> list[dict[str, Any]]:
@@ -201,8 +218,9 @@ class AcpRunner:
             self._stderr_mode,
         )
         stderr_arg = _subprocess_stderr_arg(self._stderr_mode)
+        command = _resolve_command(self._command, self._env)
         self._proc = await asyncio.create_subprocess_exec(
-            *self._command,
+            *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=stderr_arg,
@@ -520,8 +538,9 @@ async def get_agent_models(
     env_full = dict(os.environ) | env
     work_dir = _resolved_workspace_dir(workspace)
     stderr_arg = _subprocess_stderr_arg(stderr_mode)
+    resolved_command = _resolve_command(command, env_full)
     proc = await asyncio.create_subprocess_exec(
-        *command,
+        *resolved_command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=stderr_arg,

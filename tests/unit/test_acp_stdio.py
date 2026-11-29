@@ -1,0 +1,172 @@
+"""Contract tests for the ACP stdio transport using a fake subprocess."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from acpbox.acp_stdio import AcpRunner, AcpStdioError, _resolve_command
+
+
+def test_resolve_command_uses_path_for_a_bare_executable(monkeypatch: pytest.MonkeyPatch):
+    """A bare executable uses the platform-aware PATH lookup."""
+    calls: list[tuple[str, str | None]] = []
+
+    def _which(command: str, path: str | None = None) -> str:
+        calls.append((command, path))
+        return r"C:\Users\example\AppData\Roaming\npm\bob.cmd"
+
+    monkeypatch.setattr("acpbox.acp_stdio.shutil.which", _which)
+
+    assert _resolve_command(["bob", "acp"], {"PATH": r"C:\npm"}) == [
+        r"C:\Users\example\AppData\Roaming\npm\bob.cmd",
+        "acp",
+    ]
+    assert calls == [("bob", r"C:\npm")]
+
+
+def test_resolve_command_preserves_explicit_executable_path(monkeypatch: pytest.MonkeyPatch):
+    """An explicitly configured executable path is not changed."""
+    monkeypatch.setattr(
+        "acpbox.acp_stdio.shutil.which",
+        lambda *_args, **_kwargs: pytest.fail("explicit paths must not be resolved"),
+    )
+
+    command = [r"C:\tools\bob.cmd", "acp"]
+
+    assert _resolve_command(command, {"PATH": r"C:\npm"}) == command
+
+
+_FAKE_AGENT = '''
+import json
+import os
+import sys
+
+
+trace_path = os.environ.get("FAKE_ACP_TRACE")
+scenario = sys.argv[1]
+session_number = 0
+
+
+def write(message):
+    print(json.dumps(message), flush=True)
+
+
+def trace(message):
+    if trace_path:
+        with open(trace_path, "a", encoding="utf-8") as output:
+            output.write(json.dumps(message) + "\\n")
+
+
+for line in sys.stdin:
+    message = json.loads(line)
+    trace(message)
+    method = message.get("method")
+    if method == "initialize":
+        write({"jsonrpc": "2.0", "id": message["id"], "result": {"agentInfo": {"name": "fake"}}})
+    elif method == "session/new":
+        if scenario == "malformed":
+            print("not-json", flush=True)
+            continue
+        session_number += 1
+        write(
+            {
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "result": {
+                    "sessionId": f"session-{session_number}",
+                    "modes": {"availableModes": [{"id": "ask"}, {"id": "plan"}]},
+                },
+            }
+        )
+    elif method == "session/set_mode":
+        write({"jsonrpc": "2.0", "id": message["id"], "result": {}})
+    elif method == "session/prompt":
+        session_id = message["params"]["sessionId"]
+        permission_id = f"permission-{session_id}"
+        write(
+            {
+                "jsonrpc": "2.0",
+                "id": permission_id,
+                "method": "session/request_permission",
+                "params": {"sessionId": session_id},
+            }
+        )
+        permission_reply = json.loads(next(sys.stdin))
+        trace(permission_reply)
+        write(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": f"reply {session_id}"},
+                    },
+                },
+            }
+        )
+        write({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+'''
+
+
+def _make_runner(tmp_path: Path, scenario: str = "normal") -> tuple[AcpRunner, Path]:
+    script = tmp_path / "fake_acp_agent.py"
+    trace = tmp_path / "trace.jsonl"
+    script.write_text(_FAKE_AGENT, encoding="utf-8")
+    runner = AcpRunner(
+        [sys.executable, str(script), scenario],
+        {"FAKE_ACP_TRACE": str(trace)},
+        str(tmp_path),
+    )
+    return runner, trace
+
+
+def _read_trace(trace: Path) -> list[dict]:
+    return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+class TestAcpRunner:
+    @pytest.mark.asyncio
+    async def test_runner_uses_modes_and_allows_permissions_for_repeated_turns(self, tmp_path: Path):
+        """The runner selects the requested mode and handles permissions on every new session."""
+        runner, trace = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            assert await runner.get_agent_models() == ["ask", "plan"]
+            first = await runner.run_turn([{"type": "text", "text": "first"}], mode_id="ask")
+            second = await runner.run_turn([{"type": "text", "text": "second"}], mode_id="ask")
+        finally:
+            await runner.stop()
+
+        assert first[:2] == ("reply session-2", "end_turn")
+        assert second[:2] == ("reply session-3", "end_turn")
+        messages = _read_trace(trace)
+        assert [message["params"]["modeId"] for message in messages if message.get("method") == "session/set_mode"] == ["ask", "ask"]
+        assert [message["result"] for message in messages if isinstance(message.get("id"), str) and message["id"].startswith("permission-")] == [{"outcome": "allow_once"}] * 2
+
+    @pytest.mark.asyncio
+    async def test_runner_streams_text_and_allows_permission(self, tmp_path: Path):
+        """Streaming returns agent text while answering a permission request."""
+        runner, trace = _make_runner(tmp_path)
+        await runner.start()
+        try:
+            events = [event async for event in runner.run_turn_stream([{"type": "text", "text": "stream"}], mode_id="plan")]
+        finally:
+            await runner.stop()
+
+        assert events == [("text", "reply session-1"), ("done", "end_turn")]
+        assert {"outcome": "allow_once"} in [message.get("result") for message in _read_trace(trace)]
+
+    @pytest.mark.asyncio
+    async def test_runner_wraps_malformed_agent_message_as_transport_error(self, tmp_path: Path):
+        """Malformed JSON-RPC output is reported as an ACP transport error."""
+        runner, _ = _make_runner(tmp_path, "malformed")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError, match="Invalid JSON-RPC message"):
+                await runner.get_agent_models()
+        finally:
+            await runner.stop()
