@@ -35,6 +35,8 @@ Disconnect cleanup is shielded from the ASGI cancellation scope so the child pro
 
 Agent JSON-RPC error messages are not returned to clients. The gateway uses `acp_agent_error`, `acp_invalid_message`, `acp_eof`, `acp_timeout`, or `acp_launch_error` as applicable in its OpenAI-shaped error response.
 
+Launch failures from either the per-worker runner or one-shot model discovery use `acp_launch_error`. The message identifies only the configured executable's basename and recommends checking the command and workspace; it omits full paths, additional command arguments, environment values, and raw operating-system exception details.
+
 The pinned SDK defines JSON-RPC error code `-32000` as authentication required. ACPBox maps it to `acp_auth_required` with a generic instruction to complete the agent's provisioning procedure. It never includes the agent's error text or data. During startup this error is logged and startup fails; there is no HTTP response until a worker is available. License and workspace trust errors have no verified generic code and are not classified by text.
 
 ## Agent permissions

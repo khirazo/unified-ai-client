@@ -8,8 +8,31 @@ from pathlib import Path
 import pytest
 from acp.schema import RequestPermissionResponse
 
-from acpbox.acp_stdio import AcpRunner, AcpStdioError, _resolve_command
+from acpbox.acp_stdio import AcpRunner, AcpStdioError, _resolve_command, get_agent_models
 
+
+@pytest.mark.parametrize("launch_path", ["runner", "one_shot"])
+@pytest.mark.asyncio
+async def test_launch_error_names_executable_without_exposing_environment_values(
+    launch_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    async def _fail_launch(*_args, **_kwargs):
+        raise FileNotFoundError("private path details")
+
+    monkeypatch.setattr("acpbox.acp_stdio.asyncio.create_subprocess_exec", _fail_launch)
+    command = [r"C:\private\bin\missing-agent.cmd", "private-argument"]
+    environment = {"PRIVATE_MARKER": "private-environment-value"}
+
+    with pytest.raises(AcpStdioError, match="missing-agent.cmd") as exc_info:
+        if launch_path == "runner":
+            await AcpRunner(command, environment, str(tmp_path)).start()
+        else:
+            await get_agent_models(command, environment, str(tmp_path))
+
+    assert exc_info.value.code == "acp_launch_error"
+    assert "private" not in str(exc_info.value)
 
 def test_resolve_command_uses_path_for_a_bare_executable(monkeypatch: pytest.MonkeyPatch):
     """A bare executable uses the platform-aware PATH lookup."""

@@ -123,6 +123,16 @@ def _resolve_command(command: list[str], env: dict[str, str]) -> list[str]:
     return [resolved, *command[1:]]
 
 
+def _launch_error(command: Sequence[str]) -> AcpStdioError:
+    """Create a sanitized launch error that identifies the configured executable."""
+    executable = command[0] if command else "<unspecified>"
+    executable_name = ntpath.basename(executable) or executable
+    return AcpStdioError(
+        f"Unable to launch ACP agent executable {executable_name!r}; check the configured command and workspace",
+        "acp_launch_error",
+    )
+
+
 def _serialize_prompt_blocks(blocks: Sequence[TextContentBlock | dict[str, Any]]) -> list[dict[str, Any]]:
     """Serialize ContentBlock models or plain dicts to JSON-serializable dicts."""
     serialized: list[dict[str, Any]] = []
@@ -348,8 +358,8 @@ class AcpRunner:
                 cwd=self._workspace_dir,
                 limit=_MAX_JSON_LINE,
             )
-        except OSError as exc:
-            raise AcpStdioError("Unable to launch ACP agent; check the configured command and workspace", "acp_launch_error") from exc
+        except OSError:
+            raise _launch_error(self._command) from None
         assert self._proc.stdin and self._proc.stdout
         self._stdin_writer = self._proc.stdin
         self._stdout_reader = self._proc.stdout
@@ -819,15 +829,18 @@ async def get_agent_models(
     work_dir = _resolved_workspace_dir(workspace)
     stderr_arg = _subprocess_stderr_arg(stderr_mode)
     resolved_command = _resolve_command(command, env_full)
-    proc = await asyncio.create_subprocess_exec(
-        *resolved_command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=stderr_arg,
-        env=env_full,
-        cwd=work_dir,
-        limit=_MAX_JSON_LINE,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *resolved_command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=stderr_arg,
+            env=env_full,
+            cwd=work_dir,
+            limit=_MAX_JSON_LINE,
+        )
+    except OSError:
+        raise _launch_error(command) from None
     assert proc.stdin and proc.stdout
     stderr_task: asyncio.Task[None] | None = None
     if stderr_mode == "pipe" and proc.stderr is not None:
