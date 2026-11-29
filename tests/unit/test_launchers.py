@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -302,10 +303,43 @@ def test_powershell_launcher_uses_fallback_runtime_without_uv(tmp_path: Path, ru
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Exercises the POSIX Bash launcher")
-def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path):
-    """The Bash launcher resolves spaced config paths and stops on Ctrl+C."""
+@pytest.mark.parametrize("runtime", ["uv", "venv", "prepared-python"])
+def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path, runtime: str):
+    """The Bash launcher serves a fake agent with each runtime choice."""
     outside = tmp_path / "outside checkout"
     outside.mkdir()
+    launcher_root = ROOT if runtime == "uv" else tmp_path / "launcher checkout"
+    if runtime != "uv":
+        launcher_root.mkdir()
+        launcher = launcher_root / "acpbox.sh"
+        shutil.copy2(ROOT / "acpbox.sh", launcher)
+        launcher.chmod(0o755)
+        if runtime == "venv":
+            (launcher_root / ".venv").symlink_to(
+                Path(sys.executable).parent.parent,
+                target_is_directory=True,
+            )
+            runtime_directory = launcher_root / ".venv" / "bin"
+        else:
+            runtime_directory = tmp_path / "prepared python" / "bin"
+            runtime_directory.mkdir(parents=True)
+            site_packages = (
+                Path(sys.executable).parent.parent
+                / "lib"
+                / f"python{sys.version_info.major}.{sys.version_info.minor}"
+                / "site-packages"
+            )
+            python_wrapper = runtime_directory / "python3"
+            python_wrapper.write_text(
+                "\n".join([
+                    "#!/bin/sh",
+                    f"export PYTHONPATH={shlex.quote(str(site_packages))}${{PYTHONPATH:+:$PYTHONPATH}}",
+                    f"exec {shlex.quote(sys.executable)} \"$@\"",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            python_wrapper.chmod(0o755)
     workspace = tmp_path / "workspace with spaces"
     workspace.mkdir()
     script = tmp_path / "fake_acp_agent.py"
@@ -335,8 +369,14 @@ def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path)
         if name.startswith("ACPBOX_"):
             environment.pop(name)
     environment["UV_PROJECT_ENVIRONMENT"] = str(tmp_path / ".venv")
+    if runtime != "uv":
+        environment["PATH"] = os.pathsep.join([
+            str(runtime_directory),
+            "/usr/bin",
+            "/bin",
+        ])
     process = subprocess.Popen(
-        [str(ROOT / "acpbox.sh"), "--config", str(config)],
+        [str(launcher_root / "acpbox.sh"), "--config", str(config)],
         cwd=outside,
         env=environment,
         start_new_session=True,
