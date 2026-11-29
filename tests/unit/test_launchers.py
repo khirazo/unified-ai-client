@@ -299,3 +299,81 @@ def test_powershell_launcher_uses_fallback_runtime_without_uv(tmp_path: Path, ru
         assert [model["id"] for model in models["data"]] == ["launcher-fake-model"]
     finally:
         _stop_launcher(process, port)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Exercises the POSIX Bash launcher")
+def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path):
+    """The Bash launcher resolves spaced config paths and stops on Ctrl+C."""
+    outside = tmp_path / "outside checkout"
+    outside.mkdir()
+    workspace = tmp_path / "workspace with spaces"
+    workspace.mkdir()
+    script = tmp_path / "fake_acp_agent.py"
+    trace = tmp_path / "trace.jsonl"
+    config = outside / "config with spaces.yaml"
+    port = _available_loopback_port()
+    script.write_text(_FAKE_AGENT, encoding="utf-8")
+    config.write_text(
+        "\n".join([
+            "acp:",
+            "  command:",
+            f"    - {json.dumps(sys.executable)}",
+            f"    - {json.dumps(str(script))}",
+            "  env:",
+            f"    FAKE_ACP_TRACE: {json.dumps(str(trace))}",
+            f"  workspace: {json.dumps(str(workspace))}",
+            "  stderr: pipe",
+            "gateway:",
+            '  host: "127.0.0.1"',
+            f"  port: {port}",
+            "  workers: 1",
+        ]),
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    for name in list(environment):
+        if name.startswith("ACPBOX_"):
+            environment.pop(name)
+    environment["UV_PROJECT_ENVIRONMENT"] = str(tmp_path / ".venv")
+    process = subprocess.Popen(
+        [str(ROOT / "acpbox.sh"), "--config", str(config)],
+        cwd=outside,
+        env=environment,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        models = _wait_for_json(f"http://127.0.0.1:{port}/v1/models", process)
+        assert [model["id"] for model in models["data"]] == ["launcher-fake-model"]
+        request = Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=json.dumps({
+                "model": "launcher-fake-model",
+                "messages": [{"role": "user", "content": "hello"}],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=5) as response:
+            payload = json.loads(response.read())
+        assert payload["choices"][0]["message"]["content"] == "launcher fake reply"
+        sessions = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        assert any(
+            message.get("method") == "session/new"
+            and message["params"]["cwd"] == str(workspace.resolve())
+            for message in sessions
+        )
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGINT)
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=10)
+        if process.stdout:
+            process.stdout.close()
+        assert process.poll() is not None
+        _wait_for_listener_to_close(port)

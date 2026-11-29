@@ -9,6 +9,7 @@ you get 8 ACP binary instances. See docs/agent-client-protocol/docs/protocol/tra
 import asyncio
 import json
 import logging
+import ntpath
 import os
 import shutil
 from pathlib import Path
@@ -114,7 +115,7 @@ def _resolved_workspace_dir(workspace: str) -> str:
 
 def _resolve_command(command: list[str], env: dict[str, str]) -> list[str]:
     """Resolve a bare executable with the subprocess environment's PATH."""
-    if not command or os.path.dirname(command[0]):
+    if not command or os.path.dirname(command[0]) or ntpath.dirname(command[0]):
         return list(command)
     resolved = shutil.which(command[0], path=env.get("PATH"))
     if not resolved:
