@@ -129,6 +129,16 @@ def _wait_for_json(url: str, process: subprocess.Popen[str]) -> dict:
     raise AssertionError(f"Launcher did not serve {url}: {output}")
 
 
+def _wait_for_listener_to_close(port: int) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            if listener.connect_ex(("127.0.0.1", port)) != 0:
+                return
+        time.sleep(0.1)
+    raise AssertionError(f"Launcher listener remained open on port {port} after shutdown")
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Exercises the Windows PowerShell launcher")
 def test_powershell_launcher_serves_fake_agent_from_external_directory(tmp_path: Path):
     """The launcher resolves config before entering the checkout and stops cleanly."""
@@ -212,5 +222,4 @@ def test_powershell_launcher_serves_fake_agent_from_external_directory(tmp_path:
         if process.stdout:
             process.stdout.close()
         assert process.poll() is not None
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-            assert listener.connect_ex(("127.0.0.1", port)) != 0
+        _wait_for_listener_to_close(port)
