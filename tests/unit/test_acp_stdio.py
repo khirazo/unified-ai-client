@@ -598,13 +598,19 @@ class TestAcpRunner:
             assert await asyncio.wait_for(runner.get_agent_models(), 5) == []
         finally:
             await runner.stop()
+    @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.asyncio
-    async def test_timeout_restarts_runner_for_next_turn(self, tmp_path: Path):
+    async def test_timeout_restarts_runner_for_next_turn(self, tmp_path: Path, stream: bool):
         runner, _ = _make_runner(tmp_path)
         await runner.start()
         try:
-            with pytest.raises(AcpStdioError, match="timeout"):
-                await runner.run_turn([{"type": "text", "text": "slow"}], request_timeout=0.3)
+            with pytest.raises(AcpStdioError, match="timeout") as exc:
+                if stream:
+                    _ = [event async for event in runner.run_turn_stream(
+                        [{"type": "text", "text": "slow"}], request_timeout=0.3)]
+                else:
+                    await runner.run_turn([{"type": "text", "text": "slow"}], request_timeout=0.3)
+            assert exc.value.code == "acp_timeout"
             result = await asyncio.wait_for(runner.run_turn([{"type": "text", "text": "next"}]), 5)
             assert result[0] == "reply session-1"
         finally:
@@ -674,12 +680,16 @@ class TestAcpRunner:
         assert result == {"outcome": {"outcome": "cancelled"}}
         RequestPermissionResponse.model_validate(result)
 
+    @pytest.mark.parametrize("stream", [False, True])
     @pytest.mark.asyncio
-    async def test_allow_once_without_an_offered_option_cancels(self, tmp_path: Path):
+    async def test_allow_once_without_an_offered_option_cancels(self, tmp_path: Path, stream: bool):
         runner, trace = _make_runner(tmp_path, "no_allow", permission_policy="allow_once")
         await runner.start()
         try:
-            await runner.run_turn([{"type": "text", "text": "test"}])
+            if stream:
+                _ = [event async for event in runner.run_turn_stream([{"type": "text", "text": "test"}])]
+            else:
+                await runner.run_turn([{"type": "text", "text": "test"}])
         finally:
             await runner.stop()
         result = next(m["result"] for m in _read_trace(trace) if str(m.get("id", "")).startswith("permission-"))
