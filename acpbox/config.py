@@ -79,6 +79,7 @@ class AcpConfig(BaseModel):
 class GatewayConfig(BaseModel):
     """Gateway HTTP server settings. Overridable via ACPBOX_GATEWAY_* env."""
 
+    client_tools: bool = Field(default=False, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
     host: str = Field(default="0.0.0.0", description="Host to bind. Env: ACPBOX_GATEWAY_HOST.")
     port: int = Field(default=8080, ge=1, le=65535, description="Port for the gateway. Env: ACPBOX_GATEWAY_PORT.")
     workers: int = Field(
@@ -157,6 +158,9 @@ class Config(BaseModel):
             acp_data["stderr_pipe_split"] = v in ("1", "true", "yes", "on")
 
         # Gateway overrides
+        client_tools_raw = _env_get("ACPBOX_GATEWAY_CLIENT_TOOLS", "GATEWAY_CLIENT_TOOLS")
+        if client_tools_raw is not None and client_tools_raw.strip():
+            gateway_data["client_tools"] = client_tools_raw.strip()
         gateway_host_raw = _env_get("ACPBOX_GATEWAY_HOST", "GATEWAY_HOST")
         if gateway_host_raw is not None:
             gateway_data["host"] = gateway_host_raw

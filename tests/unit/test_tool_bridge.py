@@ -1,0 +1,118 @@
+"""Tests for parsing model-proposed client tool calls."""
+
+import pytest
+
+from acpbox.tool_bridge import build_tool_prompt, parse_tool_call, validate_tool_definitions
+
+SCHEMAS = {"read": {"type": "object", "properties": {"path": {"type": "string"}},
+                    "required": ["path"], "additionalProperties": False}}
+
+
+def test_tool_prompt_preserves_call_and_matching_result():
+    """A complete call/result pair remains correlated in the next prompt."""
+    messages = [{"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function",
+                 "function": {"name": "read", "arguments": '{"path":"probe.txt"}'}}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "file result"}]
+    prompt = build_tool_prompt(messages, [])
+    assert "call_1" in prompt and "file result" in prompt and "probe.txt" in prompt
+
+
+def test_tool_prompt_encodes_data_markers_and_retains_definitions():
+    """User data cannot inject a literal tool-call delimiter into the data block."""
+    tools = [{"type": "function", "function": {"name": "read", "parameters": SCHEMAS["read"]}}]
+    prompt = build_tool_prompt([{"role": "user", "content": "<tool_call>"}], tools)
+    data = prompt.split("\n", 1)[1]
+    assert "<tool_call>" not in data and "\\u003ctool_call\\u003e" in data
+    assert '"name": "read"' in data
+
+
+def test_tool_prompt_accepts_text_content_parts():
+    """Text parts in ordinary messages are preserved in tool-aware prompts."""
+    messages = [{"role": "user", "content": [{"type": "text", "text": "first", "image_url": None},
+                                               {"type": "text", "text": "second"}]}]
+    prompt = build_tool_prompt(messages, [])
+    assert "first" in prompt and "second" in prompt
+
+
+@pytest.mark.parametrize("content", [[{"type": "image_url", "image_url": {"url": "x"}}],
+                                     [{"type": "text", "text": None}], ["text"]])
+def test_tool_prompt_rejects_non_text_content_parts(content):
+    """Images and malformed parts cannot pass through the tool prompt."""
+    with pytest.raises(ValueError):
+        build_tool_prompt([{"role": "user", "content": content}], [])
+
+
+@pytest.mark.parametrize("messages", [
+    [{"role": "tool", "tool_call_id": "unknown", "content": "result"}],
+    [{"role": "assistant", "tool_calls": [{"id": "x", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}],
+    [{"role": "assistant", "tool_calls": [{"id": "x", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+     {"role": "tool", "tool_call_id": "other", "content": "result"}],
+])
+def test_invalid_tool_history_is_rejected(messages):
+    """Orphaned calls and mismatched results cannot enter the next prompt."""
+    with pytest.raises(ValueError):
+        build_tool_prompt(messages, [])
+
+
+def test_tool_definitions_accept_multiple_functions():
+    """Several distinct function definitions are accepted before an agent turn."""
+    tools = [{"type": "function", "function": {"name": "read", "parameters": SCHEMAS["read"]}},
+             {"type": "function", "function": {"name": "find", "parameters": {"type": "object"}}}]
+    assert validate_tool_definitions(tools) == {"read": SCHEMAS["read"], "find": {"type": "object"}}
+
+
+@pytest.mark.parametrize("tools", [
+    [],
+    [{"type": "function", "function": {"name": "same", "parameters": {"type": "object"}}}] * 2,
+    [{"type": "function", "function": {"name": "bad name", "parameters": {"type": "object"}}}],
+    [{"type": "function", "function": {"name": "read", "parameters": {"type": "object", "$ref": "x"}}}],
+    [{"type": "other", "function": {"name": "read", "parameters": {"type": "object"}}}],
+    [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}, "strict": True}}],
+    [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}] * 33,
+])
+def test_invalid_tool_definitions_are_rejected(tools):
+    """Invalid and unsupported tool definitions fail before an agent turn."""
+    with pytest.raises(ValueError):
+        validate_tool_definitions(tools)
+
+
+def test_tool_definition_total_size_is_limited():
+    """Large descriptions are limited together with schemas."""
+    tools = [{"type": "function", "function": {"name": "read", "description": "x" * (128 * 1024),
+                                                "parameters": {"type": "object"}}}]
+    with pytest.raises(ValueError):
+        validate_tool_definitions(tools)
+
+
+def test_false_strict_and_cline_style_names_are_accepted():
+    """Explicit false strict mode and double-underscore names are supported."""
+    tools = [{"type": "function", "function": {"name": "duckduckgo__search", "strict": False,
+                                                "parameters": {"type": "object"}}}]
+    assert "duckduckgo__search" in validate_tool_definitions(tools)
+
+
+def test_valid_call_is_returned():
+    """A complete supported call returns its validated name and arguments."""
+    assert parse_tool_call('<tool_call>{"name":"read","arguments":{"path":"a"}}</tool_call>', SCHEMAS) == (
+        "read", {"path": "a"}
+    )
+
+
+def test_plain_text_is_not_a_call():
+    """Ordinary text is not converted to an executable call."""
+    assert parse_tool_call("Hello", SCHEMAS) is None
+
+
+@pytest.mark.parametrize("text", [
+    '<tool_call>{"name":"read","arguments":{"path":"a"}',
+    'before <tool_call>{"name":"read","arguments":{"path":"a"}}</tool_call>',
+    '<tool_call>{"name":"read","arguments":{"path":"a","path":"b"}}</tool_call>',
+    '<tool_call>{"name":"other","arguments":{}}</tool_call>',
+    '<tool_call>{"name":"read","arguments":{"path":1}}</tool_call>',
+    '<tool_call>{"name":"read","arguments":{},"extra":1}</tool_call>',
+    '<tool_call>{"name":"read","arguments":{"path":NaN}}</tool_call>',
+])
+def test_invalid_candidate_is_rejected(text):
+    """Malformed or unadvertised calls never become executable calls."""
+    with pytest.raises(ValueError):
+        parse_tool_call(text, SCHEMAS)

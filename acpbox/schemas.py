@@ -19,8 +19,10 @@ class ChatCompletionMessagePart(BaseModel):
 class ChatCompletionMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    role: Literal["system", "user", "assistant", "developer"]
+    role: Literal["system", "user", "assistant", "developer", "tool"]
     content: str | list[ChatCompletionMessagePart] | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
 
 
 class CreateChatCompletionRequest(BaseModel):
@@ -34,6 +36,10 @@ class CreateChatCompletionRequest(BaseModel):
     top_p: float | None = None
     metadata: dict[str, Any] | None = None
     reasoning_effort: str | None = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
+    parallel_tool_calls: bool | None = None
+    stream_options: dict[str, Any] | None = None
 
 
 class ChatCompletionChoiceMessage(BaseModel):
@@ -41,10 +47,14 @@ class ChatCompletionChoiceMessage(BaseModel):
     content: str | None = None
 
 
+class ChatCompletionToolChoiceMessage(ChatCompletionChoiceMessage):
+    tool_calls: list[dict[str, Any]]
+
+
 class ChatCompletionChoice(BaseModel):
     index: int = 0
-    message: ChatCompletionChoiceMessage
-    finish_reason: Literal["stop", "length", "content_filter"] = "stop"
+    message: ChatCompletionToolChoiceMessage | ChatCompletionChoiceMessage
+    finish_reason: Literal["stop", "length", "content_filter", "tool_calls"] = "stop"
 
 
 class Usage(BaseModel):

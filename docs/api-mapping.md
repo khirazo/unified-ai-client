@@ -2,6 +2,8 @@
 
 How each OpenAI-compatible endpoint is implemented using ACP over stdio.
 
+Client-defined Chat tools are rejected by default. With `gateway.client_tools: true`, an experimental, prompt-mediated bridge accepts non-streaming function tools and returns at most one validated call for the HTTP client to execute. Tool results must be sent back in the following request history. Only a limited JSON Schema subset and `auto` or `none` tool selection are supported; unsupported definitions and parallel calls are rejected. Tool streaming and Responses tools remain unsupported. Model compliance, injection resistance, and compatibility with any specific agent or client are not guaranteed. Tool-enabled turns buffer the agent response and reject invalid or oversized output; ordinary tool-free behavior remains unchanged. The ACP agent's own tools and permission policy remain independent.
+
 When the agent returns the SDK-defined authentication-required error, requests receive a 503 OpenAI-shaped error with code `acp_auth_required` and a generic provisioning instruction. Agent-provided error text and data are not included. If authentication fails during worker startup, startup fails before the HTTP server becomes available; consult the gateway logs. Errors after SSE output has begun cannot change the HTTP status.
 
 ## Models (OpenAI) <- agent modes
@@ -28,7 +30,7 @@ The former `metadata.model` prompt hint is rejected with `invalid_input`; use th
 | Model and effort | `model`, `reasoning_effort` | `model`, `reasoning.effort` | Values are checked against the actual ACP session; unavailable explicit selections fail rather than falling back. |
 | ACP mode | Gateway configuration | Gateway configuration | Configure `acp.mode`; mode is not an OpenAI model or per-request parameter. |
 | Unsupported parameters | Rejected | Rejected | Known unsupported fields (`max_tokens`, `temperature`, `top_p`, and `instructions`) and unknown top-level fields return HTTP 400 `invalid_input`; `reasoning.mode` is also rejected. |
-| Tools and permissions | Agent-managed | Agent-managed | Tool execution is controlled by the ACP agent. ACP tool updates can appear in `acp` trace data; function/tool-call input is not supported. Permission policy defaults to `deny`; see the agent permission API below. |
+| Tools and permissions | Experimental client functions when opted in, non-streaming only | Agent-managed only | Client functions are executed by the HTTP client; agent-native tools are controlled by the agent and may appear in `acp` trace data. Permission policy defaults to `deny`. |
 | Sessions | New ACP session per request | New ACP session per request | Responses `chat_id` groups gateway records only; it does not resume ACP conversation state. |
 | MCP and subagents | Agent-dependent | Agent-dependent | The gateway does not pass client MCP servers or manage subagents; agent-native integrations remain controlled by the agent. |
 | Agent configuration | Permission API | Permission API | `/v1/agent/*` manages supported agents' native permission configuration; it does not manage model or mode settings. |

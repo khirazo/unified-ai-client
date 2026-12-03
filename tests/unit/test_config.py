@@ -8,6 +8,36 @@ from pydantic import ValidationError
 from acpbox.config import Config, load_yaml_config
 
 
+def test_client_tools_defaults_disabled(monkeypatch):
+    """Client tool conversion is disabled unless explicitly configured."""
+    monkeypatch.delenv("ACPBOX_GATEWAY_CLIENT_TOOLS", raising=False)
+    monkeypatch.delenv("GATEWAY_CLIENT_TOOLS", raising=False)
+    assert Config().gateway.client_tools is False
+
+
+def test_client_tools_environment_overrides_yaml(monkeypatch, tmp_path):
+    """The environment can enable client tools over a disabled YAML setting."""
+    path = tmp_path / "config.yaml"
+    path.write_text("gateway:\n  client_tools: false\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "true")
+    assert Config.load(path).gateway.client_tools is True
+
+
+def test_client_tools_rejects_invalid_environment(monkeypatch):
+    """A typo in the opt-in must not silently enable or disable the feature."""
+    monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "maybe")
+    with pytest.raises(ValidationError):
+        Config.load()
+
+
+def test_empty_client_tools_environment_preserves_yaml(monkeypatch, tmp_path):
+    """An empty Compose override does not erase the YAML setting."""
+    path = tmp_path / "config.yaml"
+    path.write_text("gateway:\n  client_tools: true\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "")
+    assert Config.load(path).gateway.client_tools is True
+
+
 def test_acp_selection_settings_from_environment(monkeypatch):
     """Operators can select a mode, default effort and explicit router alias."""
     monkeypatch.setenv("ACPBOX_ACP_MODE", "ask")

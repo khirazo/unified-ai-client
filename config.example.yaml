@@ -12,6 +12,8 @@ acp:
   # Optional: mode, default_effort, router_model (for agents with a model router).
 
 gateway:
+  # Experimental non-streaming client tool bridge; see docs/api-mapping.md.
+  client_tools: false
   host: "127.0.0.1"
   port: 8080
   workers: 1

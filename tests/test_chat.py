@@ -10,6 +10,99 @@ from acpbox.acp_stdio import AcpStdioError
 from tests.unit.test_acp_stdio import _make_runner, _read_trace
 
 
+@pytest.mark.parametrize("payload", [
+    {"tools": []}, {"tool_choice": "auto"}, {"parallel_tool_calls": False},
+    {"stream_options": {"include_usage": True}},
+    {"messages": [{"role": "tool", "tool_call_id": "call_a", "content": "done"}]},
+    {"messages": [{"role": "assistant", "tool_calls": []}]},
+])
+def test_tool_inputs_remain_rejected_before_bridge_is_connected(client, monkeypatch, payload):
+    """Reserved tool input must never reach the ACP runner yet."""
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("Runner must not be called")
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", unexpected)
+    request = {"model": "router", "messages": [{"role": "user", "content": "hello"}], **payload}
+    response = client.post("/v1/chat/completions", json=request)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+
+
+def test_enabled_non_streaming_tool_call_and_result_roundtrip(client, monkeypatch):
+    """A client can receive one call and submit its matching result."""
+    client.app.state.config.gateway.client_tools = True
+    prompts = []
+
+    async def fake_stream(prompt_blocks, **kwargs):
+        prompts.append(prompt_blocks[0].text)
+        if len(prompts) == 1:
+            yield ("text", '<tool_call>{"name":"read","arguments":{"path":"probe.txt"}}</tool_call>')
+        else:
+            yield ("text", "File read.")
+        yield ("done", "end_turn")
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fake_stream)
+    tool = {"type": "function", "function": {"name": "read", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
+    first = client.post("/v1/chat/completions", json={"model": "router", "messages": [
+        {"role": "user", "content": "Read probe.txt"}], "tools": [tool]})
+    assert first.status_code == 200
+    choice = first.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    call = choice["message"]["tool_calls"][0]
+    assert json.loads(call["function"]["arguments"]) == {"path": "probe.txt"}
+    second = client.post("/v1/chat/completions", json={"model": "router", "messages": [
+        {"role": "user", "content": "Read probe.txt"}, choice["message"],
+        {"role": "tool", "tool_call_id": call["id"], "content": "file data"}]})
+    assert second.status_code == 200
+    assert second.json()["choices"][0]["message"]["content"] == "File read."
+    assert "file data" in prompts[1]
+
+
+def test_enabled_invalid_tool_request_never_starts_agent(client, monkeypatch):
+    """Unsupported definitions fail before a prompt is sent."""
+    client.app.state.config.gateway.client_tools = True
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("Runner must not be called")
+        yield
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", unexpected)
+    response = client.post("/v1/chat/completions", json={"model": "router", "messages": [
+        {"role": "user", "content": "hello"}], "tools": [{"type": "function", "function": {
+            "name": "read", "parameters": {"type": "object", "$ref": "https://example.com"}}}]})
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("text,stop", [
+    ('<tool_call>{"name":"missing","arguments":{}}</tool_call>', "end_turn"),
+    ('<tool_call>{"name":"read","arguments":{}}</tool_call>', "max_tokens"),
+    ("x" * (256 * 1024 + 1), "end_turn"),
+])
+def test_enabled_invalid_agent_output_is_rejected(client, monkeypatch, text, stop):
+    """Malformed, interrupted, or oversized responses do not produce tool calls."""
+    client.app.state.config.gateway.client_tools = True
+
+    async def fake_stream(*args, **kwargs):
+        yield ("text", text)
+        yield ("done", stop)
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fake_stream)
+    response = client.post("/v1/chat/completions", json={"model": "router", "messages": [
+        {"role": "user", "content": "hello"}], "tools": [{"type": "function", "function": {
+            "name": "read", "parameters": {"type": "object"}}}]})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "tool_bridge_invalid_response"
+
+
+def test_enabled_streaming_tools_are_still_rejected(client):
+    """SSE tool calls are unavailable until their streaming contract is implemented."""
+    client.app.state.config.gateway.client_tools = True
+    response = client.post("/v1/chat/completions", json={"model": "router", "stream": True,
+        "messages": [{"role": "user", "content": "hello"}], "tools": []})
+    assert response.status_code == 400
+
+
 @pytest.mark.asyncio
 async def test_router_model_only_exposes_configured_alias_and_rejects_effort(app, tmp_path):
     """A mode-only router accepts its public alias and rejects an unavailable effort."""
