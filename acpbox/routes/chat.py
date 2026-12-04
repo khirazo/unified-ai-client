@@ -1,5 +1,6 @@
 """OpenAI /v1/chat/completions via per-worker ACP runner."""
 
+import asyncio
 import json
 import time
 import uuid
@@ -43,8 +44,11 @@ async def create_chat_completion(
     if tool_request and not request.app.state.config.gateway.client_tools:
         raise HTTPException(status_code=400, detail=openai_error_body("Client tools are not supported", "invalid_input"))
     if tool_request:
-        if body.stream or "stream_options" in body.model_fields_set:
-            raise HTTPException(status_code=400, detail=openai_error_body("Tool streaming is not supported", "invalid_input"))
+        if body.stream_options is not None and (
+            not body.stream or set(body.stream_options) - {"include_usage"}
+            or not isinstance(body.stream_options.get("include_usage", False), bool)
+        ):
+            raise HTTPException(status_code=400, detail=openai_error_body("Invalid stream options", "invalid_input"))
         if body.tool_choice not in (None, "auto", "none") or body.parallel_tool_calls not in (None, False):
             raise HTTPException(status_code=400, detail=openai_error_body("Unsupported tool selection", "invalid_input"))
         if body.metadata and "model" in body.metadata:
@@ -58,7 +62,13 @@ async def create_chat_completion(
             prompt = build_tool_prompt([m.model_dump(exclude_unset=True) for m in body.messages], active_tools)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=openai_error_body("Invalid tool request", "invalid_input")) from e
-        return await _tool_completion(request, body, prompt, schemas if active_tools else {})
+        if body.stream:
+            result = await _tool_completion_until_disconnect(request, body, prompt, schemas if active_tools else {})
+        else:
+            result = await _tool_completion(request, body, prompt, schemas if active_tools else {})
+        if body.stream:
+            return _tool_sse_response(result, body)
+        return result
     if body.metadata and "model" in body.metadata:
         raise HTTPException(status_code=400, detail=openai_error_body("metadata.model is not supported", "invalid_input"))
     unsupported_parameters = [
@@ -152,6 +162,49 @@ async def _tool_completion(request: Request, body: CreateChatCompletionRequest, 
         }])
         response.choices[0].finish_reason = "tool_calls"
     return response
+
+
+async def _tool_completion_until_disconnect(request: Request, body: CreateChatCompletionRequest,
+                                            prompt: str, schemas: dict) -> Any:
+    async def wait_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    completion = asyncio.create_task(_tool_completion(request, body, prompt, schemas))
+    disconnect = asyncio.create_task(wait_disconnect())
+    try:
+        done, _ = await asyncio.wait((completion, disconnect), return_when=asyncio.FIRST_COMPLETED)
+        if disconnect in done:
+            await disconnect
+            raise asyncio.CancelledError()
+        return await completion
+    finally:
+        for task in (completion, disconnect):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(completion, disconnect, return_exceptions=True)
+
+
+def _tool_sse_response(response: Any, body: CreateChatCompletionRequest) -> StreamingResponse:
+    """Emit a fully validated tool response as OpenAI-compatible chunks."""
+    choice = response.choices[0]
+    message = choice.message
+    delta: dict[str, Any] = {"role": "assistant"}
+    if choice.finish_reason == "tool_calls":
+        delta["tool_calls"] = [{"index": 0, **message.tool_calls[0]}]
+    else:
+        delta["content"] = message.content
+
+    async def events():
+        common = {"completion_id": response.id, "created": response.created, "model": body.model}
+        yield _sse_data(chat_completion_chunk_sse_dict(**common, delta=delta))
+        yield _sse_data(chat_completion_chunk_sse_dict(**common, delta={}, finish_reason=choice.finish_reason))
+        if body.stream_options and body.stream_options.get("include_usage"):
+            yield _sse_data({"id": response.id, "object": "chat.completion.chunk", "created": response.created,
+                             "model": body.model, "choices": [], "usage": response.usage.model_dump()})
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 async def _chat_completion_stream(

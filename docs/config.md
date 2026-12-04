@@ -47,7 +47,7 @@ gateway:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `client_tools` | boolean | `false` | Opt in to the experimental non-streaming Chat client-tool bridge. Agent output is prompt-mediated and not guaranteed; see [API mapping](api-mapping.md). Env: `ACPBOX_GATEWAY_CLIENT_TOOLS`. |
+| `client_tools` | boolean | `false` | Opt in to the experimental Chat client-tool bridge. Agent output is prompt-mediated and not guaranteed; see [API mapping](api-mapping.md). Env: `ACPBOX_GATEWAY_CLIENT_TOOLS`. |
 | `host` | string | `0.0.0.0` | Host to bind the gateway HTTP server. |
 | `port` | integer | 8080 | Port for the gateway. |
 | `workers` | integer | 1 | Uvicorn worker **processes** (minimum 1). One ACP agent process per worker. |
@@ -63,7 +63,7 @@ gateway:
 | `ACPBOX_ACP_WORKSPACE` | acp | Project directory for ACP `session/new` cwd. Default `./workspace`; Docker image and compose use `/workspace`. |
 | `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
 | `ACPBOX_GATEWAY_HOST` | gateway | Host to bind. |
-| `ACPBOX_GATEWAY_CLIENT_TOOLS` | gateway | Opt in to experimental non-streaming Chat client tools. Legacy alias: `GATEWAY_CLIENT_TOOLS`. |
+| `ACPBOX_GATEWAY_CLIENT_TOOLS` | gateway | Opt in to experimental Chat client tools. Legacy alias: `GATEWAY_CLIENT_TOOLS`. |
 | `ACPBOX_GATEWAY_PORT` | gateway | Port. |
 | `ACPBOX_GATEWAY_WORKERS` | gateway | Uvicorn worker process count. |
 | `ACPBOX_GATEWAY_THREADS` | gateway | Used only if **`uvicorn.run`** in your environment accepts **`threads`**. |

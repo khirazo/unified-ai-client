@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -74,12 +75,13 @@ def test_enabled_invalid_tool_request_never_starts_agent(client, monkeypatch):
     assert response.status_code == 400
 
 
+@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("text,stop", [
     ('<tool_call>{"name":"missing","arguments":{}}</tool_call>', "end_turn"),
     ('<tool_call>{"name":"read","arguments":{}}</tool_call>', "max_tokens"),
     ("x" * (256 * 1024 + 1), "end_turn"),
 ])
-def test_enabled_invalid_agent_output_is_rejected(client, monkeypatch, text, stop):
+def test_enabled_invalid_agent_output_is_rejected(client, monkeypatch, text, stop, stream):
     """Malformed, interrupted, or oversized responses do not produce tool calls."""
     client.app.state.config.gateway.client_tools = True
 
@@ -88,19 +90,87 @@ def test_enabled_invalid_agent_output_is_rejected(client, monkeypatch, text, sto
         yield ("done", stop)
 
     monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fake_stream)
-    response = client.post("/v1/chat/completions", json={"model": "router", "messages": [
+    response = client.post("/v1/chat/completions", json={"model": "router", "stream": stream, "messages": [
         {"role": "user", "content": "hello"}], "tools": [{"type": "function", "function": {
             "name": "read", "parameters": {"type": "object"}}}]})
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "tool_bridge_invalid_response"
 
 
-def test_enabled_streaming_tools_are_still_rejected(client):
-    """SSE tool calls are unavailable until their streaming contract is implemented."""
+def test_enabled_streaming_rejects_unknown_options(client):
+    """Unknown streaming options fail before starting an agent turn."""
     client.app.state.config.gateway.client_tools = True
     response = client.post("/v1/chat/completions", json={"model": "router", "stream": True,
-        "messages": [{"role": "user", "content": "hello"}], "tools": []})
+        "messages": [{"role": "user", "content": "hello"}], "tools": [],
+        "stream_options": {"unknown": True}})
     assert response.status_code == 400
+
+
+def test_enabled_streaming_tool_call_includes_usage(client, monkeypatch):
+    """A validated client tool call is returned as SSE with a usage event."""
+    client.app.state.config.gateway.client_tools = True
+
+    async def stream(*args, **kwargs):
+        yield ("text", '<tool_call>{"name":"read","arguments":{"path":"probe.txt"}}</tool_call>')
+        yield ("done", "end_turn")
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", stream)
+    response = client.post("/v1/chat/completions", json={
+        "model": "my-agent", "messages": [{"role": "user", "content": "Read probe.txt"}],
+        "stream": True, "stream_options": {"include_usage": True},
+        "tools": [{"type": "function", "function": {"name": "read", "parameters": {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}],
+    })
+    assert response.status_code == 200
+    chunks = _parse_sse_chat_chunks(response)
+    calls = [c["choices"][0]["delta"]["tool_calls"] for c in chunks
+             if c.get("choices") and "tool_calls" in c["choices"][0]["delta"]]
+    assert calls[0][0]["function"]["name"] == "read"
+    assert any(c.get("choices") and c["choices"][0].get("finish_reason") == "tool_calls" for c in chunks)
+    assert any(c.get("choices") == [] and c.get("usage") is not None for c in chunks)
+    assert "data: [DONE]" in response.text
+
+
+@pytest.mark.asyncio
+async def test_tool_stream_disconnect_cancels_buffered_turn(app):
+    """A disconnect while buffering closes the agent stream promptly."""
+    app.state.config.gateway.client_tools = True
+    started = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        try:
+            started.set()
+            await asyncio.Event().wait()
+            yield ("done", "end_turn")
+        finally:
+            closed.set()
+
+    app.state.runner = SimpleNamespace(run_turn_stream=stream)
+    events = asyncio.Queue()
+    payload = json.dumps({"model": "router", "stream": True, "tools": [],
+                          "messages": [{"role": "user", "content": "hello"}]}).encode()
+    await events.put({"type": "http.request", "body": payload, "more_body": False})
+
+    async def receive():
+        return await events.get()
+
+    async def send(message):
+        pass
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/v1/chat/completions",
+             "raw_path": b"/v1/chat/completions", "query_string": b"",
+             "headers": [(b"content-type", b"application/json")], "client": ("127.0.0.1", 1),
+             "server": ("test", 80), "root_path": ""}
+    task = asyncio.create_task(app(scope, receive, send))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await events.put({"type": "http.disconnect"})
+        await asyncio.wait_for(closed.wait(), 1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
