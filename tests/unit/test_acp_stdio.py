@@ -186,6 +186,14 @@ for line in sys.stdin:
         write({"jsonrpc": "2.0", "id": message["id"], "result": result})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
+        if scenario == "client_tools":
+            text = ('<tool_call>{"name":"read","arguments":{"path":"probe.txt"}}</tool_call>'
+                    if session_number == 1 else 'File read.')
+            write({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": session_id, "update": {"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}}}})
+            write({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+            continue
         if scenario == "stderr_flood":
             sys.stderr.write("secret-token" + "x" * 200000 + "\\n")
             sys.stderr.flush()

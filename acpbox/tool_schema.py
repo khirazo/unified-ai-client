@@ -9,7 +9,7 @@ from referencing import Registry
 
 _KEYWORDS = frozenset({
     "$schema", "type", "properties", "required", "additionalProperties", "items", "enum", "anyOf",
-    "minLength", "minItems", "maxItems", "title", "description", "default",
+    "minLength", "minItems", "maxItems", "minimum", "maximum", "exclusiveMinimum", "title", "description", "default",
 })
 _DIALECT = "https://json-schema.org/draft/2020-12/schema"
 

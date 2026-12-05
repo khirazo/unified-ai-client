@@ -4,6 +4,8 @@ How each OpenAI-compatible endpoint is implemented using ACP over stdio.
 
 Client-defined Chat tools are rejected by default. With `gateway.client_tools: true`, an experimental, prompt-mediated bridge returns at most one validated call for the HTTP client to execute, in JSON or SSE. Tool results must be sent back in the following request history. Only a limited JSON Schema subset and `auto` or `none` tool selection are supported; unsupported definitions and parallel calls are rejected. Responses tools remain unsupported. Model compliance, injection resistance, and compatibility with any specific agent or client are not guaranteed. Tool-enabled turns buffer the complete agent response before sending SSE and reject invalid or oversized output; generation is not displayed incrementally. When requested, the usage event reports zero placeholder counts, not measured tokens. The ACP agent's own tools and permission policy remain independent.
 
+The supported schema keywords include the numeric bounds `minimum`, `maximum`, and `exclusiveMinimum`, which are enforced on generated arguments. Unsupported constraints are rejected.
+
 When the agent returns the SDK-defined authentication-required error, requests receive a 503 OpenAI-shaped error with code `acp_auth_required` and a generic provisioning instruction. Agent-provided error text and data are not included. If authentication fails during worker startup, startup fails before the HTTP server becomes available; consult the gateway logs. Errors after SSE output has begun cannot change the HTTP status.
 
 ## Models (OpenAI) <- agent modes

@@ -5,6 +5,17 @@ import pytest
 from acpbox.tool_schema import validate_tool_arguments, validate_tool_schema
 
 
+@pytest.mark.parametrize("keyword,valid,invalid", [
+    ("minimum", 1, 0), ("maximum", 1, 2), ("exclusiveMinimum", 2, 1),
+])
+def test_numeric_boundaries_are_enforced(keyword, valid, invalid):
+    """Numeric limits in client definitions are applied to generated arguments."""
+    schema = {"type": "object", "properties": {"value": {"type": "integer", keyword: 1}}}
+    validate_tool_arguments(schema, {"value": valid})
+    with pytest.raises(ValueError):
+        validate_tool_arguments(schema, {"value": invalid})
+
+
 def test_valid_schema_is_accepted_without_generating_arguments():
     """A schema with required fields can be checked before an agent turn."""
     validate_tool_schema({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]})

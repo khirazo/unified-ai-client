@@ -11,3 +11,4 @@ dist/
 .coverage
 work/
 AGENTS.local.md
+.vscode/
