@@ -48,26 +48,26 @@ The package is on [PyPI](https://pypi.org/project/acpbox/). That installs the **
 
 ACPBox currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
-Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). A configured CI matrix is not evidence until its jobs have passed.
+Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). A configured CI matrix is not evidence until its jobs have passed.
 
 **pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/EvilFreelancer/acpbox/blob/main/config.example.yaml)).
 
 ```bash
 pipx install acpbox
-acpbox --config ./config.yaml
+ACPBOX_CONFIG_PATH=./config.yaml acpbox
 ```
 
 Upgrade later with `pipx upgrade acpbox`. Try once without installing globally:
 
 ```bash
-acpbox --config ./config.yaml
+ACPBOX_CONFIG_PATH=./config.yaml acpbox
 ```
 
 **pip**
 
 ```bash
 pip install acpbox
-acpbox --config ./config.yaml
+ACPBOX_CONFIG_PATH=./config.yaml acpbox
 ```
 
 **Git clone (recommended for local ACP agents)** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.

@@ -6,7 +6,9 @@
 
 From a checkout, `acpbox.ps1` on Windows and `acpbox.sh` on macOS, Linux, or WSL require a YAML file and export its absolute path as `ACPBOX_CONFIG_PATH`. They prefer `uv run --locked -- acpbox`, then a checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher when the YAML file is not the checkout's `config.yaml`.
 
-See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and the limits of IBM Bob validation.
+See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and the limits of IBM Bob validation. See the [agent validation runbook](validation.md), including its [IBM Bob profile](validation.md#ibm-bob-profile), for the isolated direct-gateway and client E2E procedure.
+
+`config.example.yaml` keeps its OpenCode default and includes disabled IBM Bob Shell, Claude ACP, and Codex ACP profiles. The Claude and Codex examples use the pinned `npx` launch commands used for isolated validation. Copy exactly one profile into the active `acp` mapping, use an isolated workspace for live checks, and do not place credentials in the YAML file.
 
 ## YAML structure
 
@@ -38,6 +40,8 @@ gateway:
 | `router_model` | string or null | null | Explicit logical model ID for an agent router without a model selector. Env: `ACPBOX_ACP_ROUTER_MODEL`. |
 
 **Models:** `GET /v1/models` reports agent-advertised model configuration options, or the explicitly configured router model ID. Agent modes are not OpenAI model IDs.
+
+`router_model` is valid only when the agent does not advertise a model configuration option. ACPBox rejects a configured router model when an agent model selector is present, rather than hiding a selectable model behind an alias. Use `acp.env` for an agent-specific model pin and verify the resulting capability list before sending a request; see the [validation runbook](validation.md#model-selection).
 
 **Agent config:** The gateway detects the agent type from `acp.command` and manages its native config file for runtime permission changes via `/v1/agent/*` endpoints. The config file location depends on the agent type and `acp.workspace`. See [api-mapping.md](api-mapping.md) for details.
 

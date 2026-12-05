@@ -11,6 +11,27 @@ acp:
   permission_policy: deny
   # Optional: mode, default_effort, router_model (for agents with a model router).
 
+  # Copy one profile below over the settings above. Keep live-validation
+  # workspaces isolated, retain permission_policy: deny, and never add secrets.
+
+  # IBM Bob Shell (limited Windows validation; complete Bob authentication first).
+  # command: ['bob', 'acp']
+  # mode: ask
+  # router_model: bob-auto
+  # Bob advertises modes, not an underlying selectable model. `bob-auto` is the
+  # gateway-visible router alias; do not add --trust, --accept-license, or --auto-approve.
+
+  # Claude ACP adapter (npx command used for isolated validation).
+  # command: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.101.0']
+  # env: {}
+  # Set a model only when the target environment documents an accepted public
+  # model ID. Do not set router_model when Claude advertises a model selector.
+
+  # Codex ACP adapter (npx command used for isolated validation).
+  # command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.5.0']
+  # env: {}
+  # Leave router_model unset when the adapter advertises selectable models.
+
 gateway:
   # Experimental client tool bridge; see docs/api-mapping.md.
   client_tools: false
