@@ -13,11 +13,20 @@ AcpStderrMode = Literal["inherit", "pipe", "devnull"]
 
 
 def load_yaml_config(path: Path) -> dict[str, Any]:
-    """Load YAML file into a dict. Returns {} if file does not exist."""
-    if not path.exists():
+    """Load an explicitly selected YAML file, failing if it is unavailable."""
+    with open(path, encoding="utf-8") as f:
+        try:
+            data = yaml.safe_load(f)
+        except yaml.YAMLError:
+            raise ValueError("Invalid YAML configuration") from None
+    if data is None:
         return {}
-    with open(path) as f:
-        return yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        raise ValueError("Configuration must be a mapping")
+    for section in ("acp", "gateway"):
+        if section in data and data[section] is not None and not isinstance(data[section], dict):
+            raise ValueError(f"Configuration section {section} must be a mapping")
+    return data
 
 
 def _parse_list_from_env(v: list[str] | str) -> list[str]:
@@ -52,7 +61,7 @@ class AcpConfig(BaseModel):
     stderr: AcpStderrMode = Field(
         default="inherit",
         description=(
-            "Child process stderr: inherit (same as gateway, typical Docker stderr), "
+            "Child process stderr: inherit (same as gateway), "
             "pipe (drain and discard), devnull (discard). Env: ACPBOX_ACP_STDERR."
         ),
     )
@@ -80,7 +89,7 @@ class GatewayConfig(BaseModel):
     """Gateway HTTP server settings. Overridable via ACPBOX_GATEWAY_* env."""
 
     client_tools: bool = Field(default=False, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
-    host: str = Field(default="0.0.0.0", description="Host to bind. Env: ACPBOX_GATEWAY_HOST.")
+    host: str = Field(default="127.0.0.1", description="Host to bind. Env: ACPBOX_GATEWAY_HOST.")
     port: int = Field(default=8080, ge=1, le=65535, description="Port for the gateway. Env: ACPBOX_GATEWAY_PORT.")
     workers: int = Field(
         default=1,

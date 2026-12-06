@@ -1,6 +1,6 @@
 # Configuration
 
-**LLM via ACP** is configured via a YAML file and/or environment variables. Env overrides YAML. Use `config.example.yaml` as a template. Every option can be set via env; see `.env.example`.
+**LLM via ACP** is configured via a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. Use `config.example.yaml` as a template. Host launchers do not load `.env`; set process environment variables explicitly.
 
 ## Host launchers
 
@@ -33,7 +33,7 @@ gateway:
 |-------|------|---------|-------------|
 | `command` | list of strings | `["opencode", "acp"]` | Command to start the ACP agent (subprocess argv). Used for every request (including `GET /v1/models`); communication is over stdio. |
 | `env` | map string -> string | `{}` | Extra environment variables for the ACP process. Merged over current env. |
-| `workspace` | string | `./workspace` | Project directory for ACP `session/new` as `cwd` (resolved to absolute). Override with **`ACPBOX_ACP_WORKSPACE`**. Docker default `/workspace` (see Dockerfile). |
+| `workspace` | string | `./workspace` | Project directory for ACP `session/new` as `cwd` (resolved to absolute). Override with **`ACPBOX_ACP_WORKSPACE`**. |
 | `permission_policy` | `deny` or `allow_once` | `deny` | Policy for ACP permission requests. `allow_once` automatically selects an offered one-time approval; if unavailable, the request is cancelled. Env: `ACPBOX_ACP_PERMISSION_POLICY`. |
 | `mode` | string or null | null | Optional agent mode selected per session. Env: `ACPBOX_ACP_MODE`. |
 | `default_effort` | string or null | null | Effort when the request omits one. Env: `ACPBOX_ACP_DEFAULT_EFFORT`. |
@@ -52,7 +52,7 @@ gateway:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `client_tools` | boolean | `false` | Opt in to the experimental Chat client-tool bridge. Agent output is prompt-mediated and not guaranteed; see [API mapping](api-mapping.md). Env: `ACPBOX_GATEWAY_CLIENT_TOOLS`. |
-| `host` | string | `0.0.0.0` | Host to bind the gateway HTTP server. |
+| `host` | string | `127.0.0.1` | Host to bind the gateway HTTP server. Explicitly set `0.0.0.0` to listen on all IPv4 interfaces. |
 | `port` | integer | 8080 | Port for the gateway. |
 | `workers` | integer | 1 | Uvicorn worker **processes** (minimum 1). One ACP agent process per worker. |
 | `threads` | integer | 1 | Passed to **`uvicorn.run`** only if supported. Typical uvicorn ASGI builds have **no** `threads=` parameter (asyncio event loop per process). |
@@ -61,10 +61,10 @@ gateway:
 
 | Env var | Section | Description |
 |---------|---------|-------------|
-| `ACPBOX_CONFIG_PATH` | - | Path to YAML config. If empty or unset, no file is loaded. |
-| `ACPBOX_ACP_COMMAND` | acp | JSON array of strings, e.g. `["opencode", "acp"]`. If empty or unset, the gateway starts without an agent. |
+| `ACPBOX_CONFIG_PATH` | - | Path to YAML config. If empty or unset, no file is loaded; an explicitly selected missing or invalid file causes startup to fail. |
+| `ACPBOX_ACP_COMMAND` | acp | JSON array of strings, e.g. `["opencode", "acp"]`. Empty or unset leaves the YAML value or application default unchanged. |
 | `ACPBOX_ACP_ENV` | acp | JSON object for extra env. |
-| `ACPBOX_ACP_WORKSPACE` | acp | Project directory for ACP `session/new` cwd. Default `./workspace`; Docker image and compose use `/workspace`. |
+| `ACPBOX_ACP_WORKSPACE` | acp | Project directory for ACP `session/new` cwd. Default `./workspace`. |
 | `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
 | `ACPBOX_GATEWAY_HOST` | gateway | Host to bind. |
 | `ACPBOX_GATEWAY_CLIENT_TOOLS` | gateway | Opt in to experimental Chat client tools. Legacy alias: `GATEWAY_CLIENT_TOOLS`. |
@@ -87,11 +87,4 @@ acpbox
 
 ```bash
 ACPBOX_CONFIG_PATH=config.yaml ACPBOX_GATEWAY_PORT=9090 python -m acpbox.main
-```
-
-**Docker Compose** (reads `.env`):
-
-```bash
-cp .env.example .env
-docker compose up --build acpbox
 ```

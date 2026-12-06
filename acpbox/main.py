@@ -94,7 +94,7 @@ def _uvicorn_extra_kwargs(config: Config) -> dict[str, Any]:
 
 
 def run(config_path: str | None = None) -> None:
-    """Load config and run uvicorn. Used by __main__, acpbox CLI, and Docker."""
+    """Load config and run uvicorn. Used by __main__ and the acpbox CLI."""
     if config_path is not None:
         os.environ["ACPBOX_CONFIG_PATH"] = str(Path(config_path).resolve())
 

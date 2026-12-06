@@ -9,7 +9,7 @@ The pull-request workflow is configured to run the non-integration suite and Ruf
 | Environment | Evidence available as of 2026-11-29 | Qualification |
 | --- | --- | --- |
 | Windows, Python 3.11.16 | Full non-integration suite, Ruff, and Windows launcher/fake-agent checks passed locally. | Local Windows evidence; hosted Windows CI result must be checked in the workflow run. |
-| WSL Ubuntu, Python 3.12.3 | Full non-integration suite, Ruff, Bash launcher/fake-agent checks, and Compose fake-agent smoke passed. | WSL/Linux compatibility evidence only; not native Linux validation. |
+| WSL Ubuntu, Python 3.12.3 | Full non-integration suite, Ruff, and Bash launcher/fake-agent checks passed. | WSL/Linux compatibility evidence only; not native Linux validation. |
 | Native Linux | Not run locally. | Awaiting the configured Ubuntu CI job. |
 | Native macOS | Not run locally. | Awaiting the configured macOS CI job. |
 

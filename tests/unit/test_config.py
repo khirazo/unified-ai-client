@@ -1,7 +1,5 @@
 """Unit tests for acpbox.config."""
 
-from pathlib import Path
-
 import pytest
 from pydantic import ValidationError
 
@@ -31,7 +29,7 @@ def test_client_tools_rejects_invalid_environment(monkeypatch):
 
 
 def test_empty_client_tools_environment_preserves_yaml(monkeypatch, tmp_path):
-    """An empty Compose override does not erase the YAML setting."""
+    """An empty environment override does not erase the YAML setting."""
     path = tmp_path / "config.yaml"
     path.write_text("gateway:\n  client_tools: true\n", encoding="utf-8")
     monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "")
@@ -48,7 +46,7 @@ def test_acp_selection_settings_from_environment(monkeypatch):
 
 
 def test_empty_selection_environment_preserves_yaml(monkeypatch, tmp_path):
-    """Empty Compose overrides do not erase configured mode and router values."""
+    """Empty environment overrides do not erase configured mode and router values."""
     path = tmp_path / "config.yaml"
     path.write_text("acp:\n  mode: ask\n  router_model: bob-auto\n", encoding="utf-8")
     monkeypatch.setenv("ACPBOX_ACP_MODE", "")
@@ -77,9 +75,30 @@ def test_permission_policy_rejects_invalid_value(monkeypatch):
         Config.load()
 
 
-def test_load_yaml_config_missing_file():
-    """Missing file returns empty dict."""
-    assert load_yaml_config(Path("/nonexistent/path/config.yaml")) == {}
+def test_load_yaml_config_missing_file(tmp_path):
+    """An explicitly selected missing file must not silently use defaults."""
+    with pytest.raises(FileNotFoundError):
+        load_yaml_config(tmp_path / "missing.yaml")
+
+
+def test_explicit_missing_config_path_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACPBOX_CONFIG_PATH", str(tmp_path / "missing.yaml"))
+    with pytest.raises(FileNotFoundError):
+        Config.load()
+
+
+@pytest.mark.parametrize("content", ["acp: [private-marker", "[]", "acp: []"])
+def test_invalid_yaml_config_is_rejected_without_contents(tmp_path, content):
+    path = tmp_path / "invalid.yaml"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        Config.load(path)
+    assert "private-marker" not in str(error.value)
+
+
+def test_explicit_all_interfaces_is_allowed(monkeypatch):
+    monkeypatch.setenv("ACPBOX_GATEWAY_HOST", "0.0.0.0")
+    assert Config.load().gateway.host == "0.0.0.0"
 
 
 def test_config_load_defaults(monkeypatch):
@@ -89,7 +108,7 @@ def test_config_load_defaults(monkeypatch):
     monkeypatch.delenv("ACPBOX_GATEWAY_THREADS", raising=False)
     config = Config.load()
     assert config.gateway.port == 8080
-    assert config.gateway.host == "0.0.0.0"
+    assert config.gateway.host == "127.0.0.1"
     assert config.gateway.workers == 1
     assert config.gateway.threads == 1
     assert config.acp.command

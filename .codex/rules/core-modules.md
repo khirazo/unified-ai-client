@@ -1,6 +1,6 @@
 ---
 description: Rules for the ACP stdio transport, OpenAI-ACP mapping, agent config adapters, configuration, session store, and deployment files
-globs: acpbox/acp_stdio.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, acpbox/agents/**/*.py, config.example.yaml, .env.example, docker-compose.yaml, Dockerfile, entrypoint.sh
+globs: acpbox/acp_stdio.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, acpbox/agents/**/*.py, config.example.yaml, .env.example, llm-via-acp.ps1, llm-via-acp.sh
 alwaysApply: false
 ---
 
@@ -46,7 +46,7 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 - `Config.load(path)` reads optional YAML (path argument, else `ACPBOX_CONFIG_PATH`, else legacy `CONFIG_PATH`), then applies environment overrides. Environment wins over YAML.
 - Every option has an `ACPBOX_*` variable and a legacy unprefixed alias. Lists and dicts are JSON strings in the environment. Empty `ACPBOX_ACP_COMMAND` and empty numeric variables are ignored.
 - Each field names its env variable in `Field(description=...)` and validates ranges with `ge` / `le`.
-- Operator-facing mirrors stay in sync with the model: `config.example.yaml`, `.env.example`, `docs/config.md`, `docker-compose.yaml`.
+- Operator-facing mirrors stay in sync with the model: `config.example.yaml`, `.env.example`, `docs/config.md`.
 
 ## `session_store.py`
 
@@ -54,9 +54,9 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 
 ## Deployment Surface
 
-- `Dockerfile` installs the package with `pip install .` and runs as `user` (UID/GID 1000). `entrypoint.sh` installs the agents listed in `AGENTS` (`opencode`, `cursor`, `claude`, `codex`) at container start, then execs `acpbox`.
-- Adding or renaming an agent means matching changes in `entrypoint.sh`, `acpbox/agents/__init__.py`, `.env.example`, README tables, and `docs/deployment.md`.
-- CI: `tests-on-pr.yaml` runs the suite on every PR. Merging a PR into `main` auto-tags the next patch version (`tag-on-merge.yaml`) and publishes to PyPI and Docker Hub. The version comes from git tags via `setuptools-scm`; never hardcode it in `pyproject.toml`.
+- Host launchers prefer locked uv, then the checkout-local virtual environment, then a prepared Python environment. Agent installation and authentication are managed separately by the operator.
+- Adding or renaming an agent means matching changes in `acpbox/agents/__init__.py`, README tables, and `docs/deployment.md`.
+- Publishing is manual and separately approved. The version comes from git tags via `setuptools-scm`; never hardcode it in `pyproject.toml`.
 
 ## References
 

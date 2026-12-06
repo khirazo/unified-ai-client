@@ -2,7 +2,7 @@
 
 ## Host startup from a checkout
 
-For local development and local ACP agents, run LLM via ACP directly on the host. This preserves the selected agent's existing installation, authentication, and local state. From the repository root, copy `config.example.yaml` to `config.yaml`, configure `acp.command`, and start one of the launchers:
+Install and authenticate the ACP agent on the host. Copy `config.example.yaml` to `config.yaml`, set `acp.command` to the installed agent, and start the gateway from the checkout:
 
 ```powershell
 .\llm-via-acp.ps1
@@ -12,132 +12,14 @@ For local development and local ACP agents, run LLM via ACP directly on the host
 bash ./llm-via-acp.sh
 ```
 
-The launchers require a configuration file, set `ACPBOX_CONFIG_PATH` to its absolute path, and run in the foreground. They select `uv run --locked -- acpbox` first, then the checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. They never install packages into global Python. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher. Relative config paths are resolved before the launcher changes to the repository root.
+The launchers require a YAML file, export its absolute path as `ACPBOX_CONFIG_PATH`, and run in the foreground. They prefer `uv run --locked -- acpbox`, followed by the checkout-local `.venv`, and finally a prepared Python 3.11+ environment with the project and dependencies installed. They do not install packages into a global Python environment. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher to select another file; relative paths are resolved from the invoking directory.
 
-For a shared Windows and WSL checkout, use separate checkouts or set a different `UV_PROJECT_ENVIRONMENT` on each platform. Do not reuse a Windows virtual environment from WSL or the reverse. If an existing environment is incompatible, stop ACPBox and remove only that platform's environment directory, then rerun the launcher with `uv`.
+For a shared Windows and WSL checkout, use separate checkouts or different `UV_PROJECT_ENVIRONMENT` paths. Virtual environments are platform-specific and must not be copied between environments.
 
-See [agent and platform compatibility](agent-compatibility.md) for CI coverage and the current IBM Bob compatibility evidence.
+## Configuration and network access
 
-## Docker image (acpbox only)
-Build from the repository root:
+Process environment variables override YAML. The launchers do not load `.env`; set environment variables explicitly before starting the process. See [configuration](config.md) and `.env.example` for supported values. Never commit credentials or put them in YAML.
 
-```bash
-docker build -t acpbox .
-```
+The gateway binds to `127.0.0.1:8080` by default. Set `gateway.host` or `ACPBOX_GATEWAY_HOST` explicitly to bind a different address. `0.0.0.0` listens on all IPv4 interfaces: before exposing the gateway, assess authentication, access control, firewalls, workspace permissions and the agent's permissions. Binding an address does not itself provide authentication or tenant isolation.
 
-Optional env `AGENTS` installs ACP binaries at container startup (comma-separated, case-insensitive)
-
-- `opencode` - official install script from [opencode.ai/install](https://opencode.ai/install), binary under `/home/user/.opencode/bin`
-- `cursor` - official script from [cursor.com/install](https://cursor.com/install), `agent` under `/home/user/.local/bin`
-- `claude` - installs `claude-agent-acp` (ACP adapter for Claude Agent SDK) via npm package `@agentclientprotocol/claude-agent-acp` into `/usr/local/bin`
-- `codex` - installs `codex` (Codex CLI) via npm package `@openai/codex` and `codex-acp` (ACP adapter for Codex CLI) via npm package `@zed-industries/codex-acp` into `/usr/local/bin`
-
-The image runs **acpbox** as user **`user`** (UID 1000, GID 1000); agents install into that home directory. Examples:
-
-```bash
-docker run --rm -e AGENTS=opencode acpbox
-docker run --rm -e AGENTS=cursor acpbox
-docker run --rm -e AGENTS=claude acpbox
-docker run --rm -e AGENTS=codex acpbox
-docker run --rm -e AGENTS=opencode,cursor acpbox
-docker run --rm -e AGENTS=opencode,claude acpbox
-docker run --rm -e AGENTS=opencode,codex acpbox
-```
-
-With Docker Compose, set `AGENTS` in `.env` to install missing agent binaries at container startup. At **runtime**, set `ACPBOX_ACP_COMMAND` to match, e.g. `["opencode","acp"]`, `["agent","acp"]`, `["claude-agent-acp"]`, or `["codex-acp"]`, and provide credentials as required by each agent.
-
-ACP permission requests default to `deny`. Set `ACPBOX_ACP_PERMISSION_POLICY=allow_once` only when automatic one-time approval is intended. Agent flags such as `--auto-approve` can bypass permission prompts and are unsafe for general gateway use; ACPBox does not add them.
-
-If `AGENTS` is empty, the image contains only the Python **acpbox** package and its system dependencies; install an agent in a derived image, set `AGENTS`, or bind-mount a binary.
-
-The Dockerfile runs **`pip install .`** (includes **uvicorn**), copies the repository, and sets **CMD** to **`acpbox`**, which calls **`uvicorn`** from **`acpbox.main.run`**. Override config with `ACPBOX_CONFIG_PATH` or env vars. **One ACP process per worker** - set **`ACPBOX_GATEWAY_WORKERS`** (or **`gateway.workers`** in YAML) for N parallel ACP processes.
-
-## Adding your own ACP agent in the same container
-
-**acpbox** talks to the ACP agent over **stdio**. Each **uvicorn worker** starts one ACP process in lifespan and reuses it for all requests. The image must include the agent binary or interpreter.
-
-Example pattern:
-
-1. Use the **acpbox** image as base, or a Python image with **acpbox** and your ACP agent installed.
-2. Set `acp.command` (or `ACPBOX_ACP_COMMAND`) to the agent command, e.g. `["opencode", "acp"]` or `["python", "-m", "my_agent"]`.
-3. Set `acp.env` and optionally `acp.workspace` (**`ACPBOX_ACP_WORKSPACE`**) if needed.
-4. `GET /v1/models` lists the agent's model selector options or an explicitly configured router ID. ACP mode is configured separately.
-5. Run **acpbox** as the container CMD (image default). Set **`ACPBOX_GATEWAY_WORKERS=N`** (or **`gateway.workers`**) for N ACP binary instances.
-
-Example Dockerfile (**acpbox** + OpenCode ACP in one image):
-
-```dockerfile
-FROM python:3.11-slim
-WORKDIR /app
-
-COPY pyproject.toml README.md LICENSE ./
-COPY acpbox ./acpbox
-RUN pip install --no-cache-dir .
-
-# ACP agent (e.g. opencode)
-RUN npm install -g opencode  # or install your agent
-
-EXPOSE 8080
-
-CMD ["acpbox"]
-```
-
-Example `config.yaml`:
-
-```yaml
-acp:
-  command: ["opencode", "acp"]
-  env: {}
-  workspace: "./workspace"
-gateway:
-  host: "0.0.0.0"
-  port: 8080
-  workers: 1
-```
-
-## Docker Compose
-
-Use the root `docker-compose.yaml`. Copy `.env.example` to `.env` and set variables:
-
-```bash
-cp .env.example .env
-docker compose up --build acpbox
-```
-
-All options (`ACPBOX_CONFIG_PATH`, `ACPBOX_ACP_*`, `ACPBOX_GATEWAY_*`) can be set in `.env`.
-
-The compose file mounts **`./workspace` from the host to `/workspace` in the container** and sets **`ACPBOX_ACP_WORKSPACE=/workspace`** so ACP `session/new` uses that directory as the agent project root. The repo `workspace/` directory ships a `.gitignore` (`*`, `!.gitignore`) so the folder can be tracked in git without committing local project files. The Dockerfile creates `/workspace` at build time and sets **`ENV ACPBOX_ACP_WORKSPACE=/workspace`** for non-Compose runs.
-
-## Bind-mounting OpenCode and Cursor data (Compose)
-
-The **acpbox** container runs as **`user`** (UID 1000, GID 1000), so in-container paths for OpenCode and Cursor data are under `/home/user`.
-
-### OpenCode
-
-| On the host (typical Linux) | In the container | Purpose |
-|-----------------------------|------------------|---------|
-| `~/.config/opencode` | `/home/user/.config/opencode` | Global config (for example `opencode.json`, editor-related settings). Match `OPENCODE_CONFIG_DIR` if you override it on the host. |
-| `~/.local/share/opencode` | `/home/user/.local/share/opencode` | Provider auth (`auth.json`), sessions, caches. See OpenCode docs for `opencode auth login`. |
-
-1. In `.env`, set absolute paths, for example `OPENCODE_CONFIG_HOST=/home/you/.config/opencode` and `OPENCODE_DATA_HOST=/home/you/.local/share/opencode`.
-2. Uncomment the matching lines under `volumes` in `docker-compose.yaml`.
-3. Use `:ro` on the config mount if the container must not change your global config; keep the data mount **read-write** if providers refresh tokens.
-
-The OpenCode binary in the image lives under `/home/user/.opencode/bin`, so these mounts do not replace the CLI.
-
-### Cursor Agent
-
-| Method | Notes |
-|--------|-------|
-| **`CURSOR_API_KEY` in `.env`** | Best default for Docker. Passed into the container via `env_file` and the `environment` section in `docker-compose.yaml`. See Cursor CLI [authentication](https://docs.cursor.com/en/cli/reference/authentication) and [headless](https://cursor.com/docs/cli/headless) docs. |
-| **Bind-mount `~/.cursor`** | Optional. Host path → `/home/user/.cursor` in the container. Useful for `mcp.json`, rules, or when you rely on **`agent login`** on the host instead of an API key. Set `CURSOR_DOT_CURSOR_HOST` in `.env`, uncomment the volume in `docker-compose.yaml`. Use read-write if the CLI must update auth files. |
-
-**Do not** bind-mount the host directory `~/.local/share/cursor-agent` onto `/home/user/.local/share/cursor-agent` when the Cursor CLI is **installed inside the image**. The Dockerfile install layout places the agent binary and versioned files there; a host mount would hide that tree and break the `agent` entrypoint.
-
-## Environment variables in the container
-
-- **ACPBOX_CONFIG_PATH** – Path to YAML inside the container (e.g. `/app/config.yaml`). If empty, no config file is loaded.
-- **ACPBOX_ACP_COMMAND**, **ACPBOX_ACP_ENV**, **ACPBOX_ACP_WORKSPACE** – ACP agent command, env, project directory for `session/new` (ACP `cwd`).
-- **CURSOR_API_KEY** – Optional. Cursor Agent API key for headless use inside the container.
-- **GATEWAY_HOST**, **GATEWAY_PORT** – Gateway bind address and port.
-- **ACPBOX_GATEWAY_WORKERS**, **ACPBOX_GATEWAY_THREADS** – Uvicorn worker processes and optional **`threads=`** when supported (see [config.md](config.md)).
+One ACP agent process is started per gateway worker. The host workspace configured by `acp.workspace` is passed to the agent as its working directory. Manage the agent's installation, authentication and permissions separately using the agent's own guidance. See [agent validation](validation.md) for isolated live checks.

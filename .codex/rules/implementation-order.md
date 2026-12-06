@@ -36,7 +36,7 @@ For **new behavior** the test always comes first (`.codex/rules/workflow.md`). T
 **New configuration option**
 1. `config.py` (L0) - field on `AcpConfig` or `GatewayConfig` whose `description` names the env var, plus the env override in `Config.load()`; tests in `tests/unit/test_config.py`.
 2. The consumer (`AcpRunner`, `create_app`, `run`) with its own test.
-3. `config.example.yaml`, `.env.example`, `docs/config.md`, and `docker-compose.yaml` when the option should be exposed.
+3. `config.example.yaml`, `.env.example`, and `docs/config.md` when the option should be exposed.
 
 ## Forbidden
 

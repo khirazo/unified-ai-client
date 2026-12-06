@@ -14,7 +14,7 @@ If `AGENTS.local.md` exists, read it for environment-specific instructions. It i
   - `main.py`, `cli.py` - app factory, lifespan with the per-worker `AcpRunner`, uvicorn entrypoint.
 - `tests/` - `conftest.py` (`MockRunner`, `app`, `client`), route tests `test_*.py`, pure unit tests in `tests/unit/`.
 - `docs/` - `spec.md`, `api-mapping.md`, `acp-lifecycle.md`, `config.md`, `deployment.md`, and `upstream-specifications.md`. Consult the latter for canonical upstream specification URLs and fixed references; do not vendor upstream checkouts into this repository.
-- Operator files - `config.example.yaml`, `.env.example`, `Dockerfile`, `docker-compose.yaml`, `entrypoint.sh`.
+- Operator files - `config.example.yaml`, `.env.example`, `llm-via-acp.ps1`, `llm-via-acp.sh`.
 - `workspace/` - default ACP `cwd` for local runs; its contents are gitignored.
 
 ## Commands
@@ -35,11 +35,6 @@ Copy-Item config.example.yaml config.yaml
 # Run the gateway locally on POSIX
 cp config.example.yaml config.yaml
 bash ./llm-via-acp.sh --config ./config.yaml
-```
-
-```powershell
-# Docker from this Windows checkout (via WSL)
-wsl --cd "C:\workspace\llm-via-acp" -e docker compose up --build acpbox
 ```
 
 Run `ruff check .` for linting. No `pre-commit` is configured yet.
@@ -67,7 +62,7 @@ Run `ruff check .` for linting. No `pre-commit` is configured yet.
 | Code style (typing, async, errors, language) | `.codex/rules/code-style.md` | always |
 | Implementation order (layer by layer) | `.codex/rules/implementation-order.md` | `acpbox/**/*.py` |
 | API layer (routes, error codes, SSE) | `.codex/rules/api-layer.md` | `acpbox/routes/**/*.py`, `acpbox/main.py`, `acpbox/schemas.py`, `acpbox/errors.py` |
-| Core modules (transport, mapping, adapters, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `acpbox/agents/**/*.py`, operator files |
+| Core modules (transport, mapping, adapters, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `acpbox/agents/**/*.py`, `config.example.yaml`, `.env.example`, host launchers |
 
 ## Codex
 

@@ -55,8 +55,8 @@ User-facing documentation is `README.md` plus `docs/`. Keep it truthful in the s
 |---|---|
 | Endpoint, request/response field, status code, SSE format | `docs/api-mapping.md`, API table in `docs/spec.md`, README "How it works" |
 | ACP call sequence, runner lifecycle, permission replies | `docs/acp-lifecycle.md`, `docs/spec.md` |
-| Config field or env var | `acpbox/config.py`, `config.example.yaml`, `.env.example`, `docs/config.md`, `docker-compose.yaml` when exposed there |
-| Supported agent, agent install, Docker image | `acpbox/agents/`, `entrypoint.sh`, `Dockerfile`, `docs/deployment.md`, README agent tables |
+| Config field or env var | `acpbox/config.py`, `config.example.yaml`, `.env.example`, `docs/config.md` |
+| Supported agent or agent setup | `acpbox/agents/`, `docs/deployment.md`, README agent tables |
 
 `docs/upstream-specifications.md` records canonical upstream specification URLs and fixed references. Do not add upstream checkouts or Gitlinks to this repository.
 

@@ -12,7 +12,7 @@ An opt-in experimental client-tool bridge supports Chat function calls with limi
 
 ## How it works
 
-1. **Config** – YAML and env define the agent command, env vars, and **workspace** (`ACPBOX_ACP_WORKSPACE`, default `./workspace`; Docker `/workspace`) passed as ACP `session/new` `cwd`.
+1. **Config** – YAML and env define the agent command, env vars, and **workspace** (`ACPBOX_ACP_WORKSPACE`, default `./workspace`) passed as ACP `session/new` `cwd`.
 2. **One ACP process per worker** – The app runs under **uvicorn**. In lifespan each worker starts **one** ACP agent subprocess and keeps it for the worker's lifetime. With 8 workers you get 8 ACP binary instances. ACP uses **stdio** only (JSON-RPC, newline-delimited).
 3. **Reuse per request** – Each request in that worker uses the same process: `session/new` -> optional `session/set_mode` -> `session/prompt`, then the response is returned. The process is not terminated after each request.
 4. **Translation** – OpenAI requests are converted to ACP JSON-RPC; ACP content (e.g. `session/update` agent_message_chunk) is converted back to OpenAI chat/responses format.
@@ -46,33 +46,13 @@ sequenceDiagram
 
 ### Install
 
-The compatible distribution name and command remain **`acpbox`** (uvicorn-driven server, see `pyproject.toml`). Independent PyPI and Docker publishing are disabled until an operator explicitly approves a release.
+The compatible distribution name and command remain **`acpbox`** (uvicorn-driven server, see `pyproject.toml`). Publishing is disabled until an operator explicitly approves a release.
 
 LLM via ACP currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
 Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). A configured CI matrix is not evidence until its jobs have passed.
 
-**pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/khirazo/llm-via-acp/blob/main/config.example.yaml)).
-
-```bash
-pipx install acpbox
-ACPBOX_CONFIG_PATH=./config.yaml acpbox
-```
-
-Upgrade later with `pipx upgrade acpbox`. Try once without installing globally:
-
-```bash
-ACPBOX_CONFIG_PATH=./config.yaml acpbox
-```
-
-**pip**
-
-```bash
-pip install acpbox
-ACPBOX_CONFIG_PATH=./config.yaml acpbox
-```
-
-**Git clone (recommended for local ACP agents)** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
+**Git clone** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
 
 ```bash
 git clone https://github.com/khirazo/llm-via-acp.git
@@ -90,11 +70,11 @@ On Windows PowerShell:
 
 The launchers prefer `uv run --locked -- acpbox`, then the checkout's `.venv`, then a prepared Python 3.11+ environment that already contains LLM via ACP. They do not install packages into a global Python environment. Use `-ConfigPath` in PowerShell or `--config` in the shell launcher to select another YAML file; a relative path is resolved from the directory where the launcher was invoked. On Windows PowerShell 5.1, if execution policy blocks the script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-via-acp.ps1` once or follow your organization's policy.
 
-Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows and WSL. Their virtual environments are not interchangeable. Docker and Docker Compose remain supported for container deployment; see [docs/deployment.md](docs/deployment.md).
+Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows and WSL. Their virtual environments are not interchangeable. See [deployment](docs/deployment.md).
 
 1. **Config** – Copy `config.example.yaml` to `config.yaml` and adjust. Every option can also be set via environment (see `.env.example`).
 
-2. **Env** – Copy `.env.example` to `.env` and set values. All options (`ACPBOX_CONFIG_PATH`, `ACPBOX_ACP_*`, `ACPBOX_GATEWAY_*`) can be configured via env.
+2. **Env** – Host launchers do not read `.env`. Set process environment variables explicitly when needed; these override YAML. See [configuration](docs/config.md).
 
    **Agent command (OpenCode vs Cursor)** – set `acp.command` in `config.yaml` or `ACPBOX_ACP_COMMAND` as a JSON array of strings.
 
@@ -108,8 +88,6 @@ Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows a
    A bare executable is resolved using the ACP subprocess `PATH` (including Windows `PATHEXT`, so an npm `bob.cmd` wrapper can be used as `command: ["bob", "acp"]`). Use an absolute path if the binary is not on `PATH` (e.g. `["/home/you/.local/bin/agent","acp"]`). Cursor Agent must be installed and logged in (`agent login`) so the subprocess can reach your account.
 
 3. **Run** – Start **`acpbox`** with **`ACPBOX_CONFIG_PATH`** (and other env vars) as needed. Use **`gateway.workers`** in YAML or **`ACPBOX_GATEWAY_WORKERS`** for worker count (one ACP subprocess per worker). **`ACPBOX_GATEWAY_THREADS`** is forwarded into **`uvicorn.run`** only if your uvicorn supports a `threads=` argument (many builds do not; ASGI uses **asyncio** per process).
-
-Or with Docker Compose (reads `.env` and runs the **`acpbox`** service). Set **`AGENTS`** in `.env` to install missing agent binaries at container startup (comma-separated `opencode`, `cursor`, `claude`, `codex`). Runtime **`ACPBOX_ACP_COMMAND`** must match the installed binary (see Agent command table above). The image **CMD** is **`acpbox`** (uvicorn inside **`acpbox.main.run`**), with **`ACPBOX_GATEWAY_WORKERS`** and **`ACPBOX_GATEWAY_THREADS`** passed through the environment.
 
 4. **Use** – Point any OpenAI client at `http://localhost:8080/v1` (or your host/port). List models, call chat completions or responses; the gateway translates to ACP and back.
 
@@ -155,10 +133,6 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ruff check .
 ```
-
-## Adding your own ACP in Docker
-
-Build an image that includes **acpbox** and your ACP agent binary (e.g. `opencode acp`). Set `acp.command` and `acp.env` in config or `.env`. The server runs with **uvicorn** via **`acpbox`**; each worker starts one ACP process in lifespan. To run 8 ACP instances, set **`ACPBOX_GATEWAY_WORKERS=8`** (or **`gateway.workers`** in YAML). See [docs/deployment.md](docs/deployment.md).
 
 ## Specifications
 
