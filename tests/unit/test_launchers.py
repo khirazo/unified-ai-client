@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_host_launchers_prefer_locked_uv_and_preserve_safe_fallbacks():
     """Both host wrappers use locked uv before existing environments."""
-    powershell = (ROOT / "acpbox.ps1").read_text(encoding="utf-8")
-    shell = (ROOT / "acpbox.sh").read_text(encoding="utf-8")
+    powershell = (ROOT / "llm-via-acp.ps1").read_text(encoding="utf-8")
+    shell = (ROOT / "llm-via-acp.sh").read_text(encoding="utf-8")
 
     assert (ROOT / "uv.lock").is_file()
     assert "& $uv.Source run --locked -- acpbox" in powershell
@@ -34,8 +34,8 @@ def test_host_launchers_prefer_locked_uv_and_preserve_safe_fallbacks():
 
 def test_host_launchers_pass_an_absolute_config_path_through_environment():
     """Wrappers set ACPBOX_CONFIG_PATH before entering the checkout root."""
-    powershell = (ROOT / "acpbox.ps1").read_text(encoding="utf-8")
-    shell = (ROOT / "acpbox.sh").read_text(encoding="utf-8")
+    powershell = (ROOT / "llm-via-acp.ps1").read_text(encoding="utf-8")
+    shell = (ROOT / "llm-via-acp.sh").read_text(encoding="utf-8")
 
     assert "ACPBOX_CONFIG_PATH" in powershell
     assert "[System.IO.Path]::GetFullPath" in powershell
@@ -195,7 +195,7 @@ def test_powershell_launcher_serves_fake_agent_from_external_directory(tmp_path:
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            str(ROOT / "acpbox.ps1"),
+            str(ROOT / "llm-via-acp.ps1"),
             "-ConfigPath",
             str(config),
         ],
@@ -237,7 +237,7 @@ def test_powershell_launcher_uses_fallback_runtime_without_uv(tmp_path: Path, ru
     """The checkout venv and prepared Python paths start a fake ACP agent."""
     launcher_root = tmp_path / f"{runtime} launcher"
     launcher_root.mkdir()
-    shutil.copy2(ROOT / "acpbox.ps1", launcher_root / "acpbox.ps1")
+    shutil.copy2(ROOT / "llm-via-acp.ps1", launcher_root / "llm-via-acp.ps1")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     script = tmp_path / "fake_acp_agent.py"
@@ -284,7 +284,7 @@ def test_powershell_launcher_uses_fallback_runtime_without_uv(tmp_path: Path, ru
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            str(launcher_root / "acpbox.ps1"),
+            str(launcher_root / "llm-via-acp.ps1"),
             "-ConfigPath",
             str(config),
         ],
@@ -311,8 +311,8 @@ def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path,
     launcher_root = ROOT if runtime == "uv" else tmp_path / "launcher checkout"
     if runtime != "uv":
         launcher_root.mkdir()
-        launcher = launcher_root / "acpbox.sh"
-        shutil.copy2(ROOT / "acpbox.sh", launcher)
+        launcher = launcher_root / "llm-via-acp.sh"
+        shutil.copy2(ROOT / "llm-via-acp.sh", launcher)
         launcher.chmod(0o755)
         if runtime == "venv":
             (launcher_root / ".venv").symlink_to(
@@ -376,7 +376,7 @@ def test_bash_launcher_serves_fake_agent_from_external_directory(tmp_path: Path,
             "/bin",
         ])
     process = subprocess.Popen(
-        [str(launcher_root / "acpbox.sh"), "--config", str(config)],
+        [str(launcher_root / "llm-via-acp.sh"), "--config", str(config)],
         cwd=outside,
         env=environment,
         start_new_session=True,

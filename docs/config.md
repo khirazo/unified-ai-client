@@ -1,10 +1,10 @@
 # Configuration
 
-**acpbox** is configured via a YAML file and/or environment variables. Env overrides YAML. Use `config.example.yaml` as a template. Every option can be set via env; see `.env.example`.
+**LLM via ACP** is configured via a YAML file and/or environment variables. Env overrides YAML. Use `config.example.yaml` as a template. Every option can be set via env; see `.env.example`.
 
 ## Host launchers
 
-From a checkout, `acpbox.ps1` on Windows and `acpbox.sh` on macOS, Linux, or WSL require a YAML file and export its absolute path as `ACPBOX_CONFIG_PATH`. They prefer `uv run --locked -- acpbox`, then a checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher when the YAML file is not the checkout's `config.yaml`.
+From a checkout, `llm-via-acp.ps1` on Windows and `llm-via-acp.sh` on macOS, Linux, or WSL require a YAML file and export its absolute path as `ACPBOX_CONFIG_PATH`. They prefer `uv run --locked -- acpbox`, then a checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher when the YAML file is not the checkout's `config.yaml`.
 
 See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and the limits of IBM Bob validation. See the [agent validation runbook](validation.md), including its [IBM Bob profile](validation.md#ibm-bob-profile), for the isolated direct-gateway and client E2E procedure.
 

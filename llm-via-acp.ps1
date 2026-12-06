@@ -23,19 +23,19 @@ function Assert-SupportedPython {
     param([Version]$Version, [string]$Description)
 
     if ($Version -lt $minimumPythonVersion) {
-        throw "$Description uses Python $Version. ACPBox requires Python $minimumPythonVersion or newer."
+        throw "$Description uses Python $Version. LLM via ACP requires Python $minimumPythonVersion or newer."
     }
 }
 
 function Get-PreparedPython {
     $python = Get-Command -Name "python" -ErrorAction SilentlyContinue
     if ($null -eq $python) {
-        throw "uv and .venv are unavailable, and Python 3.11 or newer was not found. Install uv (recommended), or prepare .venv with ACPBox and its dependencies."
+        throw "uv and .venv are unavailable, and Python 3.11 or newer was not found. Install uv (recommended), or prepare .venv with LLM via ACP and its dependencies."
     }
 
     $version = Get-PythonVersion -Executable $python.Source
     if ($null -eq $version) {
-        throw "The Python command is not usable. Install uv (recommended), or prepare .venv with ACPBox and its dependencies."
+        throw "The Python command is not usable. Install uv (recommended), or prepare .venv with LLM via ACP and its dependencies."
     }
     Assert-SupportedPython -Version $version -Description "The Python command"
     return $python.Source
@@ -63,7 +63,7 @@ Push-Location $repositoryRoot
 try {
     $uv = Get-Command -Name "uv" -ErrorAction SilentlyContinue
     if ($null -ne $uv) {
-        Write-Host "Starting ACPBox with uv and $configPath"
+        Write-Host "Starting LLM via ACP with uv and $configPath"
         & $uv.Source run --locked -- acpbox
         $exitCode = $LASTEXITCODE
     } else {
@@ -81,10 +81,10 @@ try {
 
         & $python -c "import acpbox"
         if ($LASTEXITCODE -ne 0) {
-            throw "ACPBox dependencies are unavailable. Install uv (recommended), or prepare .venv with Python 3.11 or newer and install ACPBox there."
+            throw "LLM via ACP dependencies are unavailable. Install uv (recommended), or prepare .venv with Python 3.11 or newer and install LLM via ACP there."
         }
 
-        Write-Host "Starting ACPBox with $python and $configPath"
+        Write-Host "Starting LLM via ACP with $python and $configPath"
         & $python -m acpbox.main
         $exitCode = $LASTEXITCODE
     }

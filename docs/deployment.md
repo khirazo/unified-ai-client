@@ -2,14 +2,14 @@
 
 ## Host startup from a checkout
 
-For local development and local ACP agents, run ACPBox directly on the host. This preserves the selected agent's existing installation, authentication, and local state. From the repository root, copy `config.example.yaml` to `config.yaml`, configure `acp.command`, and start one of the launchers:
+For local development and local ACP agents, run LLM via ACP directly on the host. This preserves the selected agent's existing installation, authentication, and local state. From the repository root, copy `config.example.yaml` to `config.yaml`, configure `acp.command`, and start one of the launchers:
 
 ```powershell
-.\acpbox.ps1
+.\llm-via-acp.ps1
 ```
 
 ```bash
-./acpbox.sh
+bash ./llm-via-acp.sh
 ```
 
 The launchers require a configuration file, set `ACPBOX_CONFIG_PATH` to its absolute path, and run in the foreground. They select `uv run --locked -- acpbox` first, then the checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. They never install packages into global Python. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher. Relative config paths are resolved before the launcher changes to the repository root.

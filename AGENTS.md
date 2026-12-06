@@ -28,13 +28,13 @@ uv run --locked -- pytest tests/ -v -m "not integration" --cov=acpbox --cov-repo
 
 # Run the gateway locally on Windows
 Copy-Item config.example.yaml config.yaml
-.\acpbox.ps1 --config .\config.yaml
+.\llm-via-acp.ps1 --config .\config.yaml
 ```
 
 ```bash
 # Run the gateway locally on POSIX
 cp config.example.yaml config.yaml
-./acpbox.sh --config ./config.yaml
+bash ./llm-via-acp.sh --config ./config.yaml
 ```
 
 ```powershell

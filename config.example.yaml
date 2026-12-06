@@ -1,4 +1,4 @@
-# Example acpbox config. Copy to config.yaml and adjust.
+# Example LLM via ACP config. Copy to config.yaml and adjust.
 # Every option can be overridden via environment variables (see .env.example).
 # ACP uses stdio (one agent process per request); no HTTP to the agent.
 

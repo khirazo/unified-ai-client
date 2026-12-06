@@ -48,7 +48,7 @@ sequenceDiagram
 
 The compatible distribution name and command remain **`acpbox`** (uvicorn-driven server, see `pyproject.toml`). Independent PyPI and Docker publishing are disabled until an operator explicitly approves a release.
 
-ACPBox currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
+LLM via ACP currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
 Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). A configured CI matrix is not evidence until its jobs have passed.
 
@@ -79,16 +79,16 @@ git clone https://github.com/khirazo/llm-via-acp.git
 cd llm-via-acp
 cp config.example.yaml config.yaml
 # edit config.yaml
-./acpbox.sh
+bash ./llm-via-acp.sh
 ```
 
 On Windows PowerShell:
 
 ```powershell
-.\acpbox.ps1
+.\llm-via-acp.ps1
 ```
 
-The launchers prefer `uv run --locked -- acpbox`, then the checkout's `.venv`, then a prepared Python 3.11+ environment that already contains ACPBox. They do not install packages into a global Python environment. Use `-ConfigPath` in PowerShell or `--config` in the shell launcher to select another YAML file; a relative path is resolved from the directory where the launcher was invoked. On Windows PowerShell 5.1, if execution policy blocks the script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\acpbox.ps1` once or follow your organization's policy.
+The launchers prefer `uv run --locked -- acpbox`, then the checkout's `.venv`, then a prepared Python 3.11+ environment that already contains LLM via ACP. They do not install packages into a global Python environment. Use `-ConfigPath` in PowerShell or `--config` in the shell launcher to select another YAML file; a relative path is resolved from the directory where the launcher was invoked. On Windows PowerShell 5.1, if execution policy blocks the script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-via-acp.ps1` once or follow your organization's policy.
 
 Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows and WSL. Their virtual environments are not interchangeable. Docker and Docker Compose remain supported for container deployment; see [docs/deployment.md](docs/deployment.md).
 
