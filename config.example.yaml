@@ -4,15 +4,17 @@
 
 acp:
   command:
-    - opencode
-    - acp
+    - npx
+    - -y
+    - "@agentclientprotocol/codex-acp@2.5.0"
   env: {}
   workspace: "./workspace"
   permission_policy: deny
   # Optional: mode, default_effort, router_model (for agents with a model router).
 
-  # Copy one profile below over the settings above. Keep live-validation
-  # workspaces isolated, retain permission_policy: deny, and never add secrets.
+  # The active profile uses the Codex ACP adapter validated for this gateway.
+  # Keep live-validation workspaces isolated, retain permission_policy: deny,
+  # and never add secrets.
 
   # IBM Bob Shell (limited Windows validation; complete Bob authentication first).
   # command: ['bob', 'acp']
@@ -27,10 +29,9 @@ acp:
   # Set a model only when the target environment documents an accepted public
   # model ID. Do not set router_model when Claude advertises a model selector.
 
-  # Codex ACP adapter (npx command used for isolated validation).
-  # command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.5.0']
+  # OpenCode.
+  # command: ['opencode', 'acp']
   # env: {}
-  # Leave router_model unset when the adapter advertises selectable models.
 
 gateway:
   # Experimental client tool bridge; see docs/api-mapping.md.

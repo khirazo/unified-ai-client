@@ -76,14 +76,14 @@ Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows a
 
 2. **Env** – Host launchers do not read `.env`. Set process environment variables explicitly when needed; these override YAML. See [configuration](docs/config.md).
 
-   **Agent command (OpenCode vs Cursor)** – set `acp.command` in `config.yaml` or `ACPBOX_ACP_COMMAND` as a JSON array of strings.
+   **Agent command (Codex or another backend)** – the template selects the Codex ACP adapter. Set `acp.command` in `config.yaml` or `ACPBOX_ACP_COMMAND` as a JSON array of strings to choose another backend.
 
    | Backend | `config.yaml` | Shell (env) |
    |---------|---------------|-------------|
+   | Codex (ACP adapter) | `command: ["npx", "-y", "@agentclientprotocol/codex-acp@2.5.0"]` | `export ACPBOX_ACP_COMMAND='["npx","-y","@agentclientprotocol/codex-acp@2.5.0"]'` |
    | OpenCode | `command: ["opencode", "acp"]` | `export ACPBOX_ACP_COMMAND='["opencode","acp"]'` |
    | Cursor Agent | `command: ["agent", "acp"]` | `export ACPBOX_ACP_COMMAND='["agent","acp"]'` |
    | Claude (ACP adapter) | `command: ["claude-agent-acp"]` | `export ACPBOX_ACP_COMMAND='["claude-agent-acp"]'` |
-   | Codex (ACP adapter) | `command: ["codex-acp"]` | `export ACPBOX_ACP_COMMAND='["codex-acp"]'` |
 
    A bare executable is resolved using the ACP subprocess `PATH` (including Windows `PATHEXT`, so an npm `bob.cmd` wrapper can be used as `command: ["bob", "acp"]`). Use an absolute path if the binary is not on `PATH` (e.g. `["/home/you/.local/bin/agent","acp"]`). Cursor Agent must be installed and logged in (`agent login`) so the subprocess can reach your account.
 

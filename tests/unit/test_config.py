@@ -1,9 +1,24 @@
 """Unit tests for acpbox.config."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from acpbox.config import Config, load_yaml_config
+
+
+def test_example_config_uses_codex_acp_command(monkeypatch):
+    """The distributed YAML template selects the Codex ACP adapter."""
+    monkeypatch.delenv("ACPBOX_ACP_COMMAND", raising=False)
+    monkeypatch.delenv("ACP_COMMAND", raising=False)
+    config_path = Path(__file__).parents[2] / "config.example.yaml"
+
+    assert Config.load(config_path).acp.command == [
+        "npx",
+        "-y",
+        "@agentclientprotocol/codex-acp@2.5.0",
+    ]
 
 
 def test_client_tools_defaults_disabled(monkeypatch):

@@ -8,13 +8,13 @@ From a checkout, `llm-via-acp.ps1` on Windows and `llm-via-acp.sh` on macOS, Lin
 
 See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and the limits of IBM Bob validation. See the [agent validation runbook](validation.md), including its [IBM Bob profile](validation.md#ibm-bob-profile), for the isolated direct-gateway and client E2E procedure.
 
-`config.example.yaml` keeps its OpenCode default and includes disabled IBM Bob Shell, Claude ACP, and Codex ACP profiles. The Claude and Codex examples use the pinned `npx` launch commands used for isolated validation. Copy exactly one profile into the active `acp` mapping, use an isolated workspace for live checks, and do not place credentials in the YAML file.
+`config.example.yaml` selects the Codex ACP adapter by default and includes disabled IBM Bob Shell, Claude ACP, and OpenCode profiles. The Claude and active Codex examples use pinned `npx` launch commands used for isolated validation. Use an isolated workspace for live checks, retain `permission_policy: deny`, and do not place credentials in the YAML file.
 
 ## YAML structure
 
 ```yaml
 acp:
-  command: ["opencode", "acp"]
+  command: ["npx", "-y", "@agentclientprotocol/codex-acp@2.5.0"]
   env: {}
   workspace: "./workspace"
 gateway:
@@ -31,7 +31,7 @@ gateway:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `command` | list of strings | `["opencode", "acp"]` | Command to start the ACP agent (subprocess argv). Used for every request (including `GET /v1/models`); communication is over stdio. |
+| `command` | list of strings | `["opencode", "acp"]` | Application fallback command when no YAML or environment value is set. The distributed YAML template instead selects Codex ACP. Command to start the ACP agent (subprocess argv). Used for every request (including `GET /v1/models`); communication is over stdio. |
 | `env` | map string -> string | `{}` | Extra environment variables for the ACP process. Merged over current env. |
 | `workspace` | string | `./workspace` | Project directory for ACP `session/new` as `cwd` (resolved to absolute). Override with **`ACPBOX_ACP_WORKSPACE`**. |
 | `permission_policy` | `deny` or `allow_once` | `deny` | Policy for ACP permission requests. `allow_once` automatically selects an offered one-time approval; if unavailable, the request is cancelled. Env: `ACPBOX_ACP_PERMISSION_POLICY`. |
@@ -62,7 +62,7 @@ gateway:
 | Env var | Section | Description |
 |---------|---------|-------------|
 | `ACPBOX_CONFIG_PATH` | - | Path to YAML config. If empty or unset, no file is loaded; an explicitly selected missing or invalid file causes startup to fail. |
-| `ACPBOX_ACP_COMMAND` | acp | JSON array of strings, e.g. `["opencode", "acp"]`. Empty or unset leaves the YAML value or application default unchanged. |
+| `ACPBOX_ACP_COMMAND` | acp | JSON array of strings, e.g. `["npx", "-y", "@agentclientprotocol/codex-acp@2.5.0"]`. Empty or unset leaves the YAML value or application default unchanged. |
 | `ACPBOX_ACP_ENV` | acp | JSON object for extra env. |
 | `ACPBOX_ACP_WORKSPACE` | acp | Project directory for ACP `session/new` cwd. Default `./workspace`. |
 | `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
@@ -77,7 +77,7 @@ gateway:
 **Minimal (env only):**
 
 ```bash
-export ACPBOX_ACP_COMMAND='["opencode","acp"]'
+export ACPBOX_ACP_COMMAND='["npx","-y","@agentclientprotocol/codex-acp@2.5.0"]'
 export ACPBOX_ACP_WORKSPACE=./workspace
 export ACPBOX_GATEWAY_PORT=8080
 acpbox
