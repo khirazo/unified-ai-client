@@ -62,7 +62,12 @@ User-facing documentation is `README.md` plus `docs/`. Keep it truthful in the s
 
 ## Final Verification
 
-**MANDATORY** before calling any task done:
+Choose validation that matches the change scope before calling a task done.
+
+### Behavior-affecting changes
+
+For code, configuration, API contracts, agent support, operator files, or any
+other change that can alter runtime behavior:
 
 1. Check that the lockfile is current:
    ```bash
@@ -77,12 +82,22 @@ User-facing documentation is `README.md` plus `docs/`. Keep it truthful in the s
 4. Codex rule maintenance (below) when any rule file changed.
 5. Only then write the report.
 
+### Documentation-only and rule-only changes
+
+For changes limited to documentation or Codex rules that do not alter executable
+code, configuration, API contracts, or runtime behavior, do not run the project
+lock check, test suite, or linter solely because of the documentation change.
+Instead, inspect the changed text and validate the affected paths, commands,
+links, and cross-references. Run any focused validation required by the content
+changed. Follow Codex rule maintenance (below) when a rule file changed.
+
 ## Report
 
 Keep it short:
 - behavior added or fixed;
 - tests added or changed (red first, then green);
-- full suite result (for example `159 passed`) and coverage of touched modules;
+- validation performed; include the full suite result and coverage of touched
+  modules for behavior-affecting changes;
 - docs and operator files updated;
 - Codex rule files updated, if any.
 
