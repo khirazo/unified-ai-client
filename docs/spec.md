@@ -12,7 +12,7 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 
 - **Transport**: The protocol uses **stdio** (standard input/output). The client launches the agent as a subprocess; messages are JSON-RPC 2.0, UTF-8, newline-delimited. There is no HTTP in the base ACP transport (streamable HTTP is a draft).
 - **Flow**: Client sends `initialize` -> Agent responds with capabilities and `agentInfo` -> Client sends `session/new` (JSON field `cwd`, MCP servers) -> Agent returns `sessionId` -> Client sends `session/prompt` (sessionId, prompt content blocks) -> Agent streams `session/update` notifications and finally responds to `session/prompt` with `stopReason`. The gateway sets `cwd` from config **`workspace`** (env **`ACPBOX_ACP_WORKSPACE`**): default `./workspace` on the host, `/workspace` in the Docker image (see Dockerfile and compose).
-- **References**: See `docs/agent-client-protocol/docs/protocol/` for transports, initialization, session-setup, prompt-turn, content.
+- **References**: See [upstream specification references](upstream-specifications.md) for the pinned Agent Client Protocol and OpenAI OpenAPI sources.
 
 ## Gateway Architecture
 

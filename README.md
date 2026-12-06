@@ -1,6 +1,8 @@
-# ACPBox
+# LLM via ACP
 
 OpenAI-compatible HTTP API that acts as a **gateway to the Agent Client Protocol (ACP)**. Clients use the usual OpenAI endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/responses`); the gateway runs the API with **uvicorn** and keeps **one ACP agent process per worker** over **stdio** (JSON-RPC), not HTTP.
+
+> **Project status:** LLM via ACP is an independent, unofficial project derived from ACPBox. To preserve compatibility, its Python distribution name, `acpbox` CLI, Python module, API contract, and `ACPBOX_*` environment variables remain unchanged.
 
 ## Problem
 
@@ -20,7 +22,7 @@ An opt-in experimental client-tool bridge supports Chat function calls with limi
    - `GET /v1/agent` – Returns info about the current agent (type, config path, known permissions, writable status).
    - `GET/PUT/PATCH /v1/agent/permissions` – Read and manage agent permissions at runtime. Changes are written to the agent's native config file and apply to all future requests. See [docs/api-mapping.md](docs/api-mapping.md).
 
-See [docs/spec.md](docs/spec.md) and [docs/agent-client-protocol/docs/protocol/transports.mdx](docs/agent-client-protocol/docs/protocol/transports.mdx) for details.
+See [docs/spec.md](docs/spec.md) and [upstream specification references](docs/upstream-specifications.md) for details.
 
 ```mermaid
 sequenceDiagram
@@ -44,13 +46,13 @@ sequenceDiagram
 
 ### Install
 
-The package is on [PyPI](https://pypi.org/project/acpbox/). That installs the **`acpbox`** CLI (uvicorn-driven server, see `pyproject.toml`).
+The compatible distribution name and command remain **`acpbox`** (uvicorn-driven server, see `pyproject.toml`). Independent PyPI and Docker publishing are disabled until an operator explicitly approves a release.
 
 ACPBox currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
 Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). A configured CI matrix is not evidence until its jobs have passed.
 
-**pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/EvilFreelancer/acpbox/blob/main/config.example.yaml)).
+**pipx** - isolated install, good for a long-lived CLI. You still need a **`config.yaml`** (copy [`config.example.yaml`](config.example.yaml) from this repo, or from [GitHub](https://github.com/khirazo/llm-via-acp/blob/main/config.example.yaml)).
 
 ```bash
 pipx install acpbox
@@ -73,8 +75,8 @@ ACPBOX_CONFIG_PATH=./config.yaml acpbox
 **Git clone (recommended for local ACP agents)** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
 
 ```bash
-git clone https://github.com/EvilFreelancer/acpbox
-cd acpbox
+git clone https://github.com/khirazo/llm-via-acp.git
+cd llm-via-acp
 cp config.example.yaml config.yaml
 # edit config.yaml
 ./acpbox.sh
@@ -161,8 +163,7 @@ Build an image that includes **acpbox** and your ACP agent binary (e.g. `opencod
 ## Specifications
 
 - [docs/spec.md](docs/spec.md) – This gateway: OpenAI HTTP API to Agent Client Protocol (stdio).
-- [OpenAI API OpenAPI spec](https://github.com/openai/openai-openapi/tree/manual_spec) – OpenAI REST API specification (OpenAPI).
-- [Agent Client Protocol](https://agentclientprotocol.com) – Protocol for agent-client communication over stdio (JSON-RPC); see `docs/agent-client-protocol/`.
+- [Upstream specification references](docs/upstream-specifications.md) – pinned Agent Client Protocol and OpenAI OpenAPI sources, plus their update procedure.
 
 ## License
 
