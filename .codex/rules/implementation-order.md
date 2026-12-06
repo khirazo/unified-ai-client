@@ -6,9 +6,9 @@ alwaysApply: false
 
 # Implementation Order: Layer by Layer
 
-Build ACPBox changes like a layered cake: first the units that depend on nothing inside the project, then the layer that depends only on those, and so on up to the app factory. Layers L0-L4 are defined in @architecture.mdc.
+Build ACPBox changes like a layered cake: first the units that depend on nothing inside the project, then the layer that depends only on those, and so on up to the app factory. Layers L0-L4 are defined in `.codex/rules/architecture.md`.
 
-For **new behavior** the test always comes first (@workflow.mdc). This rule decides **where** code goes and **in which order** layers are touched.
+For **new behavior** the test always comes first (`.codex/rules/workflow.md`). This rule decides **where** code goes and **in which order** layers are touched.
 
 ## Steps
 
@@ -16,7 +16,7 @@ For **new behavior** the test always comes first (@workflow.mdc). This rule deci
 2. **One unit at a time.** Write the failing test for that unit, implement it, make it green. Do not start the next unit while the current one is red.
 3. **Move one layer up** only when the lower layer is implemented and tested. Upper layers call the lower layer's public functions and never re-implement them.
 4. **Wire composition last.** Register routers, app state, and config consumers in `main.py` after the route and its tests exist.
-5. **Docs and operator files** follow once behavior is green (Documentation Sync in @workflow.mdc).
+5. **Docs and operator files** follow once behavior is green (Documentation Sync in `.codex/rules/workflow.md`).
 
 ## Typical Orders in This Repository
 
@@ -52,6 +52,6 @@ For **new behavior** the test always comes first (@workflow.mdc). This rule deci
 
 ## References
 
-- @architecture.mdc
-- @testing.mdc
-- @workflow.mdc
+- `.codex/rules/architecture.md`
+- `.codex/rules/testing.md`
+- `.codex/rules/workflow.md`

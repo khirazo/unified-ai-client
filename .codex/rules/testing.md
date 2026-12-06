@@ -72,5 +72,5 @@ New unit tests go to `tests/unit/test_<module>.py`, new route tests to `tests/te
 
 ## References
 
-- @code-style.mdc
-- @tests/conftest.py
+- `.codex/rules/code-style.md`
+- `tests/conftest.py`

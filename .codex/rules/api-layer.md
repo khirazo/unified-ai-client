@@ -1,10 +1,7 @@
 ---
 description: FastAPI routes, OpenAI-compatible contract, error codes, and SSE streaming rules
-paths:
-  - "acpbox/routes/**/*.py"
-  - "acpbox/main.py"
-  - "acpbox/schemas.py"
-  - "acpbox/errors.py"
+globs: acpbox/routes/**/*.py, acpbox/main.py, acpbox/schemas.py, acpbox/errors.py
+alwaysApply: false
 ---
 
 # API Layer Rules
@@ -64,6 +61,6 @@ Every error body has the OpenAI shape `{"error": {"code": ..., "message": ..., "
 
 ## References
 
-- .claude/rules/architecture.md
-- .claude/rules/core-modules.md
-- @docs/api-mapping.md
+- `.codex/rules/architecture.md`
+- `.codex/rules/core-modules.md`
+- `docs/api-mapping.md`

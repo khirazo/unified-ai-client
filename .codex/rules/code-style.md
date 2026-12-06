@@ -9,7 +9,7 @@ alwaysApply: true
 ## Language
 
 1. Code comments, docstrings, log messages, and error messages are written **only in English**.
-2. Agent rule files (`.cursor/rules/*.mdc`, `.claude/rules/*.md`), the Codex index (`.codex/rules.md`), and the top-level brief (`AGENTS.md`, with `CLAUDE.md` as a symlink to it) are written **in English** unless the maintainer explicitly asks for another language. When that happens, switch every rule tree at once.
+2. Detailed Codex rule files (`.codex/rules/*.md`), the Codex index (`.codex/rules.md`), and the top-level brief (`AGENTS.md`) are written **in English** unless the maintainer explicitly asks for another language. When that happens, update every affected Codex rule in the same change.
 3. Chat replies to the user follow the language the user writes in.
 4. End every file with a single trailing newline.
 
@@ -50,5 +50,5 @@ alwaysApply: true
 
 ## References
 
-- @pyproject.toml
-- @architecture.mdc
+- `pyproject.toml`
+- `.codex/rules/architecture.md`

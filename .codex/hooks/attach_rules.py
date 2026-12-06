@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach `.cursor/rules/*.mdc` to Codex sessions deterministically.
+"""Attach `.codex/rules/*.md` to Codex sessions deterministically.
 
 Codex has no glob-based rule attachment. Its `AGENTS.md` chain is resolved once
 per session, walking from the repository root down to the launch directory, so
@@ -13,7 +13,7 @@ files directly:
   PreToolUse   -> inject rules whose `globs` match the paths an `apply_patch`
                   call is about to touch, at most once per rule per session
 
-`.cursor/rules/` stays the single source of truth; nothing is duplicated here.
+`.codex/rules/` is the single source of truth; nothing is duplicated here.
 The hook fails open: any unexpected input exits 0 with no output, so a broken
 rule file can never block an edit.
 
@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RULES_DIR = REPO_ROOT / ".cursor" / "rules"
+RULES_DIR = REPO_ROOT / ".codex" / "rules"
 # State is keyed by repository path so two clones never share dedup state.
 STATE_DIR = Path(tempfile.gettempdir()) / (
     "codex-attach-rules-" + hashlib.sha1(str(REPO_ROOT).encode("utf-8")).hexdigest()[:12]
@@ -85,7 +85,7 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 def parse_rule(path: Path) -> Rule | None:
-    """Read one `.mdc` file. Frontmatter is flat, so no YAML dependency."""
+    """Read one rule file. Frontmatter is flat, so no YAML dependency."""
     text = path.read_text(encoding="utf-8")
     if not text.startswith("---"):
         return None
@@ -112,7 +112,7 @@ def parse_rule(path: Path) -> Rule | None:
 
 def load_rules() -> list[Rule]:
     rules = []
-    for path in sorted(RULES_DIR.glob("*.mdc")):
+    for path in sorted(RULES_DIR.glob("*.md")):
         rule = parse_rule(path)
         if rule and rule.body:
             rules.append(rule)
@@ -210,7 +210,7 @@ def main() -> int:
             render(
                 always,
                 "Project rules for this repository, always in force. They are"
-                " authoritative; `.cursor/rules/` is their single source of truth."
+                " authoritative; `.codex/rules/` is their single source of truth."
                 " More rules are attached automatically when you edit files they"
                 " cover.",
             ),

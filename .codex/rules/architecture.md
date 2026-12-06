@@ -1,5 +1,7 @@
 ---
 description: Runtime model, layered module map, allowed dependencies, and boundaries of the ACPBox gateway
+globs: acpbox/**/*.py
+alwaysApply: true
 ---
 
 # Architecture Rules
@@ -45,12 +47,12 @@ What each layer may know about the outside world:
 
 ## Design Principles
 
-1. **Lower layers first.** A capability must exist and be tested in its layer before an upper layer uses it (.claude/rules/implementation-order.md).
+1. **Lower layers first.** A capability must exist and be tested in its layer before an upper layer uses it (`.codex/rules/implementation-order.md`).
 2. **The OpenAI shape is a public contract.** Prefer additive, optional extensions (such as `acp` and `chat_id`); breaking changes need an explicit decision and a docs update.
 3. **The ACP SDK is the protocol authority.** Build and validate payloads with `agent-client-protocol` (`acp`, `acp.schema`) instead of guessing shapes.
 4. **Fail at the edge, loudly.** Transport and protocol failures surface as `AcpStdioError` and become OpenAI-style error bodies, never empty successful replies.
 
 ## References
 
-- @docs/spec.md
-- .claude/rules/code-style.md
+- `docs/spec.md`
+- `.codex/rules/code-style.md`

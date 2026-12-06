@@ -60,6 +60,6 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 
 ## References
 
-- @architecture.mdc
-- @docs/acp-lifecycle.md
-- @docs/config.md
+- `.codex/rules/architecture.md`
+- `docs/acp-lifecycle.md`
+- `docs/config.md`

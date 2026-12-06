@@ -1,5 +1,5 @@
 {
-  "description": "Deterministic delivery of .cursor/rules/*.mdc to Codex sessions.",
+  "description": "Deterministic delivery of .codex/rules/*.md to Codex sessions.",
   "hooks": {
     "SessionStart": [
       {
