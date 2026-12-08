@@ -11,6 +11,53 @@ from acpbox.acp_stdio import AcpStdioError
 from tests.unit.test_acp_stdio import _make_runner, _read_trace
 
 
+@pytest.mark.parametrize("endpoint,stream", [("chat", False), ("chat", True), ("responses", False)])
+@pytest.mark.asyncio
+async def test_common_tool_policy_is_sent_to_fake_acp_agent(app, tmp_path, endpoint, stream):
+    """Ordinary requests deliver the advisory instruction in session/prompt."""
+    runner, trace = _make_runner(tmp_path, router_model="router")
+    await runner.start()
+    app.state.runner = runner
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            if endpoint == "chat":
+                response = await client.post("/v1/chat/completions", json={"model": "router", "stream": stream,
+                    "messages": [{"role": "user", "content": "Translate hello"}]})
+            else:
+                response = await client.post("/v1/responses", json={"model": "router", "input": "Translate hello"})
+        assert response.status_code == 200
+        prompt = next(m for m in _read_trace(trace) if m.get("method") == "session/prompt")
+        text = prompt["params"]["prompt"][0]["text"]
+        assert "Do not use your own tools" in text
+        assert "Translate hello" in text
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("choice", ["auto", "none"])
+def test_client_tool_policy_reaches_agent_without_changing_selection(client, monkeypatch, stream, choice):
+    """Tool selection controls the advertised tools in both Chat response formats."""
+    client.app.state.config.gateway.client_tools = True
+    prompts = []
+
+    async def fake_stream(prompt_blocks, **kwargs):
+        prompts.append(prompt_blocks[0].text)
+        yield ("text", "Normal answer")
+        yield ("done", "end_turn")
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fake_stream)
+    tool = {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}
+    response = client.post("/v1/chat/completions", json={"model": "router", "stream": stream,
+        "messages": [{"role": "user", "content": "Hello"}], "tools": [tool], "tool_choice": choice})
+    assert response.status_code == 200
+    instruction, data = prompts[0].split("\n", 1)
+    assert "Do not use your own tools" in instruction
+    assert "Do not invent tool results" in instruction
+    assert json.loads(data)["tools"] == ([tool] if choice == "auto" else [])
+    assert "Normal answer" in response.text
+
+
 @pytest.mark.parametrize("payload", [
     {"tools": []}, {"tool_choice": "auto"}, {"parallel_tool_calls": False},
     {"stream_options": {"include_usage": True}},

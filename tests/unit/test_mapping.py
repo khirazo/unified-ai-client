@@ -2,6 +2,7 @@
 
 
 from acp.schema import TextContentBlock
+from acpbox.prompt_policy import TOOL_POLICY
 
 from acpbox.mapping import (
     acp_aggregated_text_to_chat_completion,
@@ -114,12 +115,18 @@ class TestAcpRunOutputToResponseBody:
 
 
 class TestOpenaiMessagesToAcpPromptBlocks:
+    def test_chat_prompt_asks_agent_to_avoid_internal_tools(self):
+        prompt = openai_messages_to_acp_prompt_blocks([{"role": "user", "content": "Hi"}])[0].text
+        assert "Do not use your own tools" in prompt
+        assert "Do not invent tool results" in prompt
+        assert prompt.endswith("user: Hi")
+
     def test_single_user(self):
         out = openai_messages_to_acp_prompt_blocks([{"role": "user", "content": "Hi"}])
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
         assert out[0].type == "text"
-        assert out[0].text == "user: Hi"
+        assert out[0].text == TOOL_POLICY + "\n\nuser: Hi"
 
     def test_multiple_messages(self):
         out = openai_messages_to_acp_prompt_blocks([
@@ -129,7 +136,7 @@ class TestOpenaiMessagesToAcpPromptBlocks:
         ])
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
-        assert out[0].text == "user: Hello\n\nassistant: Hi\n\nuser: Bye"
+        assert out[0].text == TOOL_POLICY + "\n\nuser: Hello\n\nassistant: Hi\n\nuser: Bye"
 
     def test_metadata_model_prefix_applied(self):
         out = openai_messages_to_acp_prompt_blocks(
@@ -138,7 +145,7 @@ class TestOpenaiMessagesToAcpPromptBlocks:
         )
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
-        assert out[0].text == "model: gpt-4.1-mini\n\nuser: Hi"
+        assert out[0].text == "model: gpt-4.1-mini\n\n" + TOOL_POLICY + "\n\nuser: Hi"
 
     def test_empty_returns_empty(self):
         assert openai_messages_to_acp_prompt_blocks([]) == []
@@ -146,11 +153,17 @@ class TestOpenaiMessagesToAcpPromptBlocks:
 
 
 class TestOpenaiResponseInputToAcpPromptBlocks:
+    def test_responses_prompt_asks_agent_to_avoid_internal_tools(self):
+        prompt = openai_response_input_to_acp_prompt_blocks("Hello")[0].text
+        assert "Do not use your own tools" in prompt
+        assert "Do not invent tool results" in prompt
+        assert prompt.endswith("Hello")
+
     def test_string(self):
         out = openai_response_input_to_acp_prompt_blocks("Hello")
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
-        assert out[0].text == "Hello"
+        assert out[0].text == TOOL_POLICY + "\n\nHello"
 
     def test_list(self):
         out = openai_response_input_to_acp_prompt_blocks([
@@ -159,7 +172,7 @@ class TestOpenaiResponseInputToAcpPromptBlocks:
         ])
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
-        assert out[0].text == "user: Hi\n\nassistant: Bye"
+        assert out[0].text == TOOL_POLICY + "\n\nuser: Hi\n\nassistant: Bye"
 
     def test_response_metadata_model_prefix_applied(self):
         out = openai_response_input_to_acp_prompt_blocks(
@@ -168,7 +181,7 @@ class TestOpenaiResponseInputToAcpPromptBlocks:
         )
         assert len(out) == 1
         assert isinstance(out[0], TextContentBlock)
-        assert out[0].text == "model: gpt-4.1-mini\n\nHello"
+        assert out[0].text == "model: gpt-4.1-mini\n\n" + TOOL_POLICY + "\n\nHello"
 
 
 class TestAcpAggregatedTextToChatCompletion:

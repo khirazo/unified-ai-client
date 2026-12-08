@@ -8,7 +8,7 @@ The API runs under **uvicorn**. Each worker process has its own FastAPI app and 
 
 After initialization, each worker normally creates a discovery session and logs a bounded snapshot of advertised mode, model and effort IDs without sending a prompt. A configured mode is applied in that session. Failed discovery is best effort: the runner discards an interrupted process and restarts it on the next request. Discovery waits up to 30 seconds plus cleanup before readiness; several workers create several sessions. Set `acp.log_startup_options` to false to skip it. Session creation and mode selection can have agent-specific side effects, and the snapshot need not match later sessions. Option IDs can be sensitive, and output filtering cannot guarantee secret removal.
 
-On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed before discovery because the selected event loop did not implement subprocess creation. Use one worker in that tested configuration; multi-worker startup on Windows remains unresolved and other versions have not been assessed.
+For each turn, the gateway includes a common advisory instruction against using agent-native tools and encourages available client-provided tools when needed. Agent compliance is not guaranteed; ACP permission responses only cover permission requests the agent sends. The gateway does not claim that agent tools were blocked or that absent notifications prove no operation occurred.
 
 On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed before discovery because the selected event loop did not implement subprocess creation. Use one worker in that tested configuration; multi-worker startup on Windows remains unresolved and other versions have not been assessed.
 

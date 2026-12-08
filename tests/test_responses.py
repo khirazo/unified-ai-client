@@ -3,6 +3,19 @@
 import pytest
 
 
+def test_responses_sends_tool_policy_and_keeps_user_input(client, monkeypatch):
+    seen = []
+
+    async def run(prompt_blocks, **kwargs):
+        seen.append(prompt_blocks[0].text)
+        return "Reply", "end_turn", []
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn", run)
+    response = client.post("/v1/responses", json={"model": "my-agent", "input": "Translate this"})
+    assert response.status_code == 200
+    assert "Do not use your own tools" in seen[0]
+    assert seen[0].endswith("Translate this")
+
 
 
 def test_create_response_ok(client):

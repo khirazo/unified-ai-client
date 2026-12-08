@@ -8,6 +8,7 @@ from typing import Any
 from acp import text_block
 from acp.schema import TextContentBlock
 
+from acpbox.prompt_policy import TOOL_POLICY
 from acpbox.schemas import (
     ChatCompletionChoice,
     ChatCompletionChoiceMessage,
@@ -80,7 +81,7 @@ def openai_messages_to_acp_prompt_blocks(
                 parts.append(f"{role}: {text}")
     if not parts:
         return []
-    text = "\n\n".join(parts)
+    text = TOOL_POLICY + "\n\n" + "\n\n".join(parts)
     text = _apply_metadata_model_prefix(text, metadata)
     block = text_block(text)
     # text_block returns a TextContentBlock instance from acp.schema
@@ -93,7 +94,7 @@ def openai_response_input_to_acp_prompt_blocks(
 ) -> list[TextContentBlock]:
     """Convert OpenAI Responses API input to ACP session/prompt ContentBlock list."""
     if isinstance(input_value, str):
-        text = _apply_metadata_model_prefix(input_value, metadata)
+        text = _apply_metadata_model_prefix(TOOL_POLICY + "\n\n" + input_value, metadata)
         return [text_block(text)]
     parts: list[str] = []
     for item in input_value:
@@ -116,7 +117,7 @@ def openai_response_input_to_acp_prompt_blocks(
                 parts.append(f"{role}: {text}")
     if not parts:
         return []
-    text = "\n\n".join(parts)
+    text = TOOL_POLICY + "\n\n" + "\n\n".join(parts)
     text = _apply_metadata_model_prefix(text, metadata)
     block = text_block(text)
     return [block]

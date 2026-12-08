@@ -8,6 +8,22 @@ SCHEMAS = {"read": {"type": "object", "properties": {"path": {"type": "string"}}
                     "required": ["path"], "additionalProperties": False}}
 
 
+def test_tool_prompt_prefers_client_tools_and_avoids_inventing_results():
+    tools = [{"type": "function", "function": {"name": "read", "parameters": SCHEMAS["read"]}}]
+    prompt = build_tool_prompt([{"role": "user", "content": "Read the file"}], tools)
+    instruction = prompt.split("\n", 1)[0]
+    assert "Do not use your own tools" in instruction
+    assert "Do not invent tool results" in instruction
+    assert "client-provided tools" in instruction
+    assert "answer normally" in instruction
+
+
+def test_tool_prompt_without_active_tools_does_not_offer_client_tool_calls():
+    instruction = build_tool_prompt([{"role": "user", "content": "Hello"}], []).split("\n", 1)[0]
+    assert "Do not use your own tools" in instruction
+    assert "no tools are available" in instruction
+
+
 def test_tool_prompt_preserves_call_and_matching_result():
     """A complete call/result pair remains correlated in the next prompt."""
     messages = [{"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "type": "function",

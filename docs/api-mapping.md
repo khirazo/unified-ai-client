@@ -10,6 +10,8 @@ When the agent returns the SDK-defined authentication-required error, requests r
 
 Startup option discovery is separate from request validation and is best effort. Its logged mode, model and effort choices are a single session snapshot and do not guarantee that a later request will succeed. A configured router alias is a logical gateway ID, not a discovered model.
 
+Chat and Responses prompts include a common instruction asking the agent not to use its own tools or execution environment, to use available client-provided tools when needed, and not to invent tool results. For Chat client tools, `tool_choice: none` still removes client tools from the prompt and `auto` does not require a call. Responses does not support client-defined tools. This is an advisory prompt, not a security boundary or a guarantee that agent-native tools will not run; it can affect ordinary answers and interact with client and agent instructions. Agent-specific controls and independent isolation remain necessary where tool use must be restricted.
+
 ## Models (OpenAI) <- agent modes
 
 The list of models comes from the ACP session's model configuration option, or an explicitly configured logical router model ID. Modes are separate from LLM models.
