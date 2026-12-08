@@ -83,6 +83,9 @@ class AcpConfig(BaseModel):
     router_model: str | None = Field(
         default=None, min_length=1, description="Explicit router model ID. Env: ACPBOX_ACP_ROUTER_MODEL."
     )
+    log_startup_options: bool = Field(
+        default=True, description="Discover startup options. Env: ACPBOX_ACP_LOG_STARTUP_OPTIONS."
+    )
 
 
 class GatewayConfig(BaseModel):
@@ -137,6 +140,9 @@ class Config(BaseModel):
             return None
 
         # ACP overrides
+        startup_options_raw = _env_get("ACPBOX_ACP_LOG_STARTUP_OPTIONS", "ACP_LOG_STARTUP_OPTIONS")
+        if startup_options_raw is not None and startup_options_raw.strip():
+            acp_data["log_startup_options"] = startup_options_raw.strip()
         for key in ("mode", "default_effort", "router_model"):
             raw = _env_get(f"ACPBOX_ACP_{key.upper()}", f"ACP_{key.upper()}")
             if raw is not None and raw.strip():

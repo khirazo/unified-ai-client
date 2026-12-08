@@ -6,7 +6,9 @@ Client-defined Chat tools are rejected by default. With `gateway.client_tools: t
 
 The supported schema keywords include the numeric bounds `minimum`, `maximum`, and `exclusiveMinimum`, which are enforced on generated arguments. Unsupported constraints are rejected.
 
-When the agent returns the SDK-defined authentication-required error, requests receive a 503 OpenAI-shaped error with code `acp_auth_required` and a generic provisioning instruction. Agent-provided error text and data are not included. If authentication fails during worker startup, startup fails before the HTTP server becomes available; consult the gateway logs. Errors after SSE output has begun cannot change the HTTP status.
+When the agent returns the SDK-defined authentication-required error, requests receive a 503 OpenAI-shaped error with code `acp_auth_required` and a generic provisioning instruction. Agent-provided error text and data are not included. Authentication failure during initialization prevents startup; a failure in subsequent option discovery is best effort. Consult the gateway logs. Errors after SSE output has begun cannot change the HTTP status.
+
+Startup option discovery is separate from request validation and is best effort. Its logged mode, model and effort choices are a single session snapshot and do not guarantee that a later request will succeed. A configured router alias is a logical gateway ID, not a discovered model.
 
 ## Models (OpenAI) <- agent modes
 

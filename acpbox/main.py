@@ -3,6 +3,8 @@
 import inspect
 import logging
 import os
+import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator
@@ -18,6 +20,82 @@ from acpbox.routes import agent_config, chat, models, responses
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+startup_logger = logging.getLogger("uvicorn.error")
+
+
+def _safe_option_id(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 80:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*", value):
+        return None
+    if re.search(r"(?i)(?:sk-|bearer|token|password|secret|api[-_]?key)", value):
+        return None
+    return value
+
+
+def _log_startup_snapshot(snapshot: dict, label: str, config: Config) -> None:
+    startup_logger.info("ACP options: %s", label)
+    for category in ("mode", "model", "effort"):
+        option = snapshot.get(category)
+        if not option:
+            startup_logger.info("ACP options: %s not reported or unavailable", category)
+            continue
+        entries = option.get("options", [])
+        safe = [_safe_option_id(item.get("id")) for item in entries[:20]]
+        shown = [value for value in safe if value is not None]
+        omitted = len(entries) - len(shown)
+        reported_current = option.get("current")
+        current = (_safe_option_id(reported_current) or "omitted") if reported_current is not None else "unavailable"
+        startup_logger.info("ACP options: %s current=%s choices=%s omitted=%d source=%s",
+                            category, current, ",".join(shown), omitted,
+                            "legacy_modes" if option.get("source") == "legacy_modes" else "config_options")
+        if omitted:
+            startup_logger.info("ACP options: %s choice list is incomplete", category)
+    if config.acp.router_model is not None:
+        alias = _safe_option_id(config.acp.router_model) or "omitted"
+        startup_logger.info("ACP options: configured router alias=%s", alias)
+        if snapshot.get("model") is not None:
+            startup_logger.warning("ACP options: router alias conflicts with model selector")
+    if config.acp.default_effort is not None:
+        effort = snapshot.get("effort")
+        if effort is None:
+            comparison = "unknown"
+        elif config.acp.default_effort in [item["id"] for item in effort.get("options", [])]:
+            comparison = "available"
+        else:
+            comparison = "not listed"
+        startup_logger.info("ACP options: configured default effort %s for this snapshot", comparison)
+    startup_logger.info("ACP options: mode uses acp.mode; model uses request model; effort uses "
+                        "reasoning_effort or reasoning.effort; default uses acp.default_effort")
+    startup_logger.info("ACP options: effort choices apply only to the current model snapshot")
+
+
+async def _log_startup_options(runner: AcpRunner, config: Config) -> None:
+    started = time.monotonic()
+    startup_logger.info("ACP options: discovery started")
+    try:
+        before, after, outcome = await runner.discover_startup_options()
+    except AcpStdioError as exc:
+        code = exc.code
+        category = code if code in {"acp_timeout", "acp_eof", "acp_auth_required"} else "agent_error"
+        startup_logger.warning("ACP options: discovery failed (%s); check agent authentication, command and "
+                               "workspace; retry or query capabilities (%.1f s)", category,
+                               time.monotonic() - started)
+        return
+    if after is None:
+        _log_startup_snapshot(before, "before configured mode; applied options unknown", config)
+        if outcome == "invalid_mode":
+            startup_logger.warning("ACP options: configured mode unavailable; check acp.mode")
+        else:
+            category = outcome if outcome in {"acp_timeout", "acp_eof", "acp_auth_required",
+                                               "acp_agent_error", "acp_selection_unconfirmed"} else "agent_error"
+            startup_logger.warning("ACP options: mode selection failed (%s); check authentication and acp.mode; "
+                                   "retry or query capabilities", category)
+        startup_logger.info("ACP options: discovery incomplete (%.1f s)", time.monotonic() - started)
+        return
+    else:
+        _log_startup_snapshot(after, "current session snapshot", config)
+    startup_logger.info("ACP options: discovery complete (%.1f s)", time.monotonic() - started)
 
 
 @asynccontextmanager
@@ -41,9 +119,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error("ACP agent failed to start: %s", e)
         raise
     app.state.runner = runner
-    yield
-    await runner.stop()
-    app.state.runner = None
+    try:
+        if config.acp.log_startup_options:
+            await _log_startup_options(runner, config)
+        yield
+    finally:
+        await runner.stop()
+        app.state.runner = None
 
 
 def create_app(config_path: str | None = None) -> FastAPI:

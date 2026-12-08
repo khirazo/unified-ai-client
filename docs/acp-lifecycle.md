@@ -6,6 +6,12 @@ How the gateway talks to the ACP agent over stdio (no HTTP). **One ACP process p
 
 The API runs under **uvicorn**. Each worker process has its own FastAPI app and its own lifespan. In lifespan the gateway starts **one** ACP agent subprocess (`asyncio.create_subprocess_exec(*resolved_command, ...)`) and stores it in `app.state.runner`. A bare executable is resolved through the subprocess `PATH` before launch; an explicit path is used unchanged. With 8 workers you get 8 ACP binary instances. The process is not terminated after each request; it is reused for the next request in the same worker. On worker shutdown, the gateway calls `runner.stop()` to terminate the ACP process.
 
+After initialization, each worker normally creates a discovery session and logs a bounded snapshot of advertised mode, model and effort IDs without sending a prompt. A configured mode is applied in that session. Failed discovery is best effort: the runner discards an interrupted process and restarts it on the next request. Discovery waits up to 30 seconds plus cleanup before readiness; several workers create several sessions. Set `acp.log_startup_options` to false to skip it. Session creation and mode selection can have agent-specific side effects, and the snapshot need not match later sessions. Option IDs can be sensitive, and output filtering cannot guarantee secret removal.
+
+On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed before discovery because the selected event loop did not implement subprocess creation. Use one worker in that tested configuration; multi-worker startup on Windows remains unresolved and other versions have not been assessed.
+
+On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed before discovery because the selected event loop did not implement subprocess creation. Use one worker in that tested configuration; multi-worker startup on Windows remains unresolved and other versions have not been assessed.
+
 ACP uses **stdio** only: the agent is launched as a subprocess and communication is JSON-RPC over stdin/stdout (newline-delimited). The gateway relies on the `agent-client-protocol` Python SDK for ACP schema models and helpers when constructing `session/prompt` content blocks, while the stdio transport remains a simple JSON-RPC loop in the gateway.
 
 ## Per-request flow (same process)
@@ -37,7 +43,7 @@ Agent JSON-RPC error messages are not returned to clients. The gateway uses `acp
 
 Launch failures from either the per-worker runner or one-shot model discovery use `acp_launch_error`. The message identifies only the configured executable's basename and recommends checking the command and workspace; it omits full paths, additional command arguments, environment values, and raw operating-system exception details.
 
-The pinned SDK defines JSON-RPC error code `-32000` as authentication required. ACPBox maps it to `acp_auth_required` with a generic instruction to complete the agent's provisioning procedure. It never includes the agent's error text or data. During startup this error is logged and startup fails; there is no HTTP response until a worker is available. License and workspace trust errors have no verified generic code and are not classified by text.
+The pinned SDK defines JSON-RPC error code `-32000` as authentication required. ACPBox maps it to `acp_auth_required` with a generic instruction to complete the agent's provisioning procedure. It never includes the agent's error text or data. During initialization this error prevents startup; during the subsequent best-effort discovery it is logged and startup continues. License and workspace trust errors have no verified generic code and are not classified by text.
 
 ## Agent permissions
 

@@ -143,7 +143,7 @@ def _wait_for_listener_to_close(port: int) -> None:
 
 def _stop_launcher(process: subprocess.Popen[str], port: int) -> None:
     if process.poll() is None:
-        process.send_signal(signal.CTRL_BREAK_EVENT)
+        process.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM)
         try:
             process.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -153,6 +153,53 @@ def _stop_launcher(process: subprocess.Popen[str], port: int) -> None:
         process.stdout.close()
     assert process.poll() is not None
     _wait_for_listener_to_close(port)
+
+
+@pytest.mark.parametrize("entrypoint,workers,enabled", [
+    ("cli", 1, True), ("uvicorn", 1, True), ("cli", 1, False),
+    pytest.param("cli", 2, True, marks=pytest.mark.skipif(sys.platform == "win32",
+                 reason="Windows multi-worker event loop does not support ACP subprocesses")),
+])
+def test_startup_options_in_foreground_process(tmp_path: Path, entrypoint: str, workers: int, enabled: bool):
+    """Foreground logs and discovery sessions follow the worker count and opt-out."""
+    script = tmp_path / "fake_agent.py"
+    script.write_text(_FAKE_AGENT, encoding="utf-8")
+    trace = tmp_path / "trace.jsonl"
+    log = tmp_path / "gateway.log"
+    port = _available_loopback_port()
+    environment = os.environ.copy()
+    environment.update({
+        "ACPBOX_ACP_COMMAND": json.dumps([sys.executable, str(script)]),
+        "ACPBOX_ACP_ENV": json.dumps({"FAKE_ACP_TRACE": str(trace)}),
+        "ACPBOX_ACP_WORKSPACE": str(tmp_path),
+        "ACPBOX_ACP_STDERR": "pipe",
+        "ACPBOX_ACP_LOG_STARTUP_OPTIONS": str(enabled).lower(),
+        "ACPBOX_GATEWAY_PORT": str(port),
+        "ACPBOX_GATEWAY_WORKERS": str(workers),
+    })
+    if entrypoint == "cli":
+        command = [sys.executable, "-c", "from acpbox.cli import main; main()"]
+    else:
+        command = [sys.executable, "-m", "uvicorn", "acpbox.main:create_app", "--factory",
+                   "--host", "127.0.0.1", "--port", str(port)]
+    with log.open("w", encoding="utf-8") as output:
+        process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0)
+        try:
+            _wait_for_json(f"http://127.0.0.1:{port}/openapi.json", process)
+            deadline = time.monotonic() + 15
+            while enabled and time.monotonic() < deadline:
+                if log.read_text(encoding="utf-8").count("ACP options: discovery complete") >= workers:
+                    break
+                time.sleep(0.1)
+        finally:
+            _stop_launcher(process, port)
+    text = log.read_text(encoding="utf-8")
+    messages = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    assert text.count("ACP options: discovery started") == (workers if enabled else 0)
+    assert text.count("ACP options: discovery complete") == (workers if enabled else 0)
+    assert sum(m.get("method") == "session/new" for m in messages) == (workers if enabled else 0)
+    assert not any(m.get("method") == "session/prompt" for m in messages)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Exercises the Windows PowerShell launcher")

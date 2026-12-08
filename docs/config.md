@@ -38,6 +38,7 @@ gateway:
 | `mode` | string or null | null | Optional agent mode selected per session. Env: `ACPBOX_ACP_MODE`. |
 | `default_effort` | string or null | null | Effort when the request omits one. Env: `ACPBOX_ACP_DEFAULT_EFFORT`. |
 | `router_model` | string or null | null | Explicit logical model ID for an agent router without a model selector. Env: `ACPBOX_ACP_ROUTER_MODEL`. |
+| `log_startup_options` | boolean | true | Discover and log option IDs at startup. Env: `ACPBOX_ACP_LOG_STARTUP_OPTIONS`. Set false to skip the discovery session and option logs. |
 
 **Models:** `GET /v1/models` reports agent-advertised model configuration options, or the explicitly configured router model ID. Agent modes are not OpenAI model IDs.
 

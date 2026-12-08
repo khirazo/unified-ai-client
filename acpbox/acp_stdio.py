@@ -409,6 +409,55 @@ class AcpRunner:
             finally:
                 self._active_session = None
 
+    async def discover_startup_options(self, timeout: float = 30.0) -> tuple[
+        dict[str, dict[str, Any] | None], dict[str, dict[str, Any] | None] | None, str
+    ]:
+        """Discover an initial snapshot and, when possible, the selected mode snapshot."""
+        async with self._lock:
+            before: dict[str, dict[str, Any] | None] | None = None
+            try:
+                async with asyncio.timeout(timeout):
+                    await self._restart_if_needed()
+                    if not self._stdin_writer or not self._stdout_reader:
+                        raise AcpStdioError("ACP process not started")
+                    await self._do_initialize()
+                    state = await _request(self._stdin_writer, self._stdout_reader, self._next_id, "session/new",
+                                           {"cwd": self._workspace_dir, "mcpServers": []}, timeout=30.0,
+                                           on_request=self._handle_agent_request)
+                    self._next_id += 1
+                    session_id = state.get("sessionId")
+                    if not isinstance(session_id, str) or not session_id:
+                        raise AcpStdioError("session/new did not return sessionId")
+                    self._active_session = session_id
+                    before = _parse_capabilities(state)
+                    if self._mode is None:
+                        return before, before, "current"
+                    mode = before["mode"]
+                    if mode is None or self._mode not in [option["id"] for option in mode["options"]]:
+                        return before, None, "invalid_mode"
+                    selected = await self._select_session_option(session_id, state, "mode", self._mode, 30.0)
+                    return before, _parse_capabilities(selected), "applied"
+            except TimeoutError as exc:
+                await self._recover_interrupted()
+                if before is not None:
+                    return before, None, "acp_timeout"
+                raise AcpStdioError("ACP startup discovery timed out", "acp_timeout") from exc
+            except AcpStdioError as exc:
+                await self._recover_interrupted()
+                if before is not None:
+                    return before, None, exc.code
+                raise
+            except asyncio.CancelledError:
+                await self._recover_interrupted()
+                raise
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                await self._recover_interrupted()
+                if before is not None:
+                    return before, None, "acp_eof"
+                raise AcpStdioError("ACP agent connection closed", "acp_eof") from exc
+            finally:
+                self._active_session = None
+
     async def get_capabilities(self) -> dict[str, dict[str, Any] | None]:
         """Discover mode, model and effort after applying the configured mode."""
         async with self._lock:

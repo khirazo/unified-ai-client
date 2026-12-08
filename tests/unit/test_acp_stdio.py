@@ -99,6 +99,15 @@ for line in sys.stdin:
             continue
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"agentInfo": {"name": "fake"}}})
     elif method == "session/new":
+        if scenario in ("discovery_eof", "discovery_auth") and not os.path.exists(trace_path + ".failed"):
+            open(trace_path + ".failed", "w").close()
+            if scenario == "discovery_eof":
+                sys.exit(0)
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "private"}})
+            continue
+        if scenario == "startup_delay" and not os.path.exists(trace_path + ".delayed"):
+            open(trace_path + ".delayed", "w").close()
+            time.sleep(10)
         if scenario == "malformed":
             print("not-json", flush=True)
             continue
@@ -123,7 +132,7 @@ for line in sys.stdin:
                 {"id": "other", "category": "other", "type": "select", "options": [{"value": "fake"}]},
                 {"id": "invalid", "category": "model", "type": "select", "options": [{"value": 42}]},
             ]
-        if scenario == "mode_models":
+        if scenario in ("mode_models", "mode_reject", "mode_auth", "mode_unconfirmed", "mode_delay"):
             config_options = [
                 {"id": "mode-key", "category": "mode", "type": "select", "name": "Mode",
                  "currentValue": "ask", "options": [{"value": "ask", "name": "Ask"},
@@ -155,6 +164,17 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         config_id = message["params"]["configId"]
         value = message["params"]["value"]
+        if scenario == "mode_delay" and config_id == "mode-key":
+            time.sleep(10)
+        if scenario in ("mode_reject", "mode_auth") and config_id == "mode-key" and not os.path.exists(trace_path + ".rejected"):
+            open(trace_path + ".rejected", "w").close()
+            code = -32000 if scenario == "mode_auth" else -32099
+            write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": code, "message": "private"}})
+            continue
+        if scenario == "mode_unconfirmed" and config_id == "mode-key" and not os.path.exists(trace_path + ".rejected"):
+            open(trace_path + ".rejected", "w").close()
+            write({"jsonrpc": "2.0", "id": message["id"], "result": {"configOptions": config_options}})
+            continue
         if scenario in ("permission_during_set", "colliding_request") and config_id == "model-key":
             permission_id = message["id"] if scenario == "colliding_request" else "set-permission"
             write({"jsonrpc": "2.0", "id": permission_id, "method": "session/request_permission", "params": {
@@ -346,6 +366,125 @@ class TestAcpRunner:
             await runner.stop()
         assert capabilities["mode"]["current"] == "plan"
         assert [item["id"] for item in capabilities["model"]["options"]] == ["model-b"]
+    @pytest.mark.asyncio
+    async def test_startup_discovery_keeps_pre_and_post_mode_snapshots(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path, "mode_models", mode="plan")
+        await runner.start()
+        try:
+            before, after, outcome = await runner.discover_startup_options()
+        finally:
+            await runner.stop()
+        assert outcome == "applied"
+        assert before["mode"]["current"] != "plan"
+        assert after["mode"]["current"] == "plan"
+        assert [item["id"] for item in after["model"]["options"]] == ["model-b"]
+        messages = _read_trace(trace)
+        assert not any(m.get("method") == "session/prompt" for m in messages)
+        setters = [m for m in messages if m.get("method") == "session/set_config_option"]
+        assert [m["params"]["configId"] for m in setters] == ["mode-key"]
+
+    @pytest.mark.asyncio
+    async def test_startup_legacy_mode_change_does_not_reuse_stale_model_options(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path, "capabilities", mode="plan")
+        await runner.start()
+        try:
+            before, after, outcome = await runner.discover_startup_options()
+        finally:
+            await runner.stop()
+        assert outcome == "applied"
+        assert before["model"] is not None
+        assert after["model"] is None
+        assert after["effort"] is None
+        assert after["mode"]["current"] == "plan"
+
+    @pytest.mark.asyncio
+    async def test_startup_setter_timeout_keeps_initial_snapshot(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path, "mode_delay", mode="plan")
+        await runner.start()
+        try:
+            before, after, outcome = await runner.discover_startup_options(timeout=0.3)
+        finally:
+            await runner.stop()
+        assert before["mode"]["current"] == "ask"
+        assert before["model"]["current"] == "model-a"
+        assert after is None
+        assert outcome == "acp_timeout"
+
+    @pytest.mark.asyncio
+    async def test_startup_discovery_preserves_choices_for_invalid_mode(self, tmp_path: Path):
+        runner, _ = _make_runner(tmp_path, "mode_models", mode="missing")
+        await runner.start()
+        try:
+            before, after, outcome = await runner.discover_startup_options()
+        finally:
+            await runner.stop()
+        assert outcome == "invalid_mode"
+        assert before["mode"] is not None
+        assert after is None
+
+    @pytest.mark.parametrize("scenario,expected", [
+        ("mode_reject", "acp_agent_error"),
+        ("mode_auth", "acp_auth_required"),
+        ("mode_unconfirmed", "acp_selection_unconfirmed"),
+    ])
+    @pytest.mark.asyncio
+    async def test_startup_mode_setter_failure_preserves_snapshot_and_restarts(
+        self, tmp_path: Path, scenario: str, expected: str,
+    ):
+        runner, trace = _make_runner(tmp_path, scenario, mode="plan")
+        await runner.start()
+        try:
+            before, after, outcome = await runner.discover_startup_options()
+            assert before["mode"]["current"] == "ask"
+            assert before["model"]["current"] == "model-a"
+            assert after is None
+            assert outcome == expected
+            await runner.get_agent_models()
+        finally:
+            await runner.stop()
+        messages = _read_trace(trace)
+        assert sum(m.get("method") == "initialize" for m in messages) == 2
+        assert not any(m.get("method") == "session/prompt" for m in messages)
+
+    @pytest.mark.asyncio
+    async def test_cancelled_startup_discovery_restarts_on_next_request(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path, "startup_delay")
+        await runner.start()
+        try:
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(runner.discover_startup_options(), timeout=0.3)
+            await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert sum(m.get("method") == "initialize" for m in _read_trace(trace)) == 2
+
+    @pytest.mark.asyncio
+    async def test_startup_discovery_timeout_restarts_on_next_request(self, tmp_path: Path):
+        runner, trace = _make_runner(tmp_path, "startup_delay")
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as error:
+                await runner.discover_startup_options(timeout=0.3)
+            assert error.value.code == "acp_timeout"
+            await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert sum(m.get("method") == "initialize" for m in _read_trace(trace)) == 2
+
+    @pytest.mark.parametrize("scenario,code", [("discovery_eof", "acp_eof"),
+                                               ("discovery_auth", "acp_auth_required")])
+    @pytest.mark.asyncio
+    async def test_failed_startup_discovery_restarts_on_next_request(self, tmp_path: Path, scenario: str, code: str):
+        runner, trace = _make_runner(tmp_path, scenario)
+        await runner.start()
+        try:
+            with pytest.raises(AcpStdioError) as error:
+                await runner.discover_startup_options()
+            assert error.value.code == code
+            await runner.get_capabilities()
+        finally:
+            await runner.stop()
+        assert sum(m.get("method") == "initialize" for m in _read_trace(trace)) == 2
     @pytest.mark.asyncio
     async def test_router_alias_cannot_hide_selector_after_legacy_mode_change(self, tmp_path: Path):
         """A stale option state cannot make a selectable model look like a router."""

@@ -97,6 +97,8 @@ ACP permission requests are denied by default. This changes the previous automat
 
 Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
+By default each worker discovers and logs ACP mode, model and effort option IDs at startup. IDs and router aliases may be sensitive, including when logs are forwarded. Set `acp.log_startup_options: false` or `ACPBOX_ACP_LOG_STARTUP_OPTIONS=false` before startup to disable this discovery and its option logs. Agent stderr and other logs are separate. The snapshot is session-specific, may be incomplete, and effort choices apply only to its current model. Discovery can delay readiness and may have agent-specific side effects; failures are best effort and a later request can still fail.
+
 If the agent reports the ACP authentication-required error, complete authentication using that agent's provisioning procedure. The gateway reports `acp_auth_required` during requests; if initialization fails, check the gateway startup logs. Agent error text and data are not exposed to clients.
 
 The gateway detects the agent type from `acp.command` and exposes endpoints to manage its permissions at runtime. Supported agents:

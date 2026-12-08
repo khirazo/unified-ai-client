@@ -10,6 +10,8 @@ acp:
   env: {}
   workspace: "./workspace"
   permission_policy: deny
+  # Startup option IDs can be sensitive; set false to skip discovery and logging.
+  log_startup_options: true
   # Optional: mode, default_effort, router_model (for agents with a model router).
 
   # The active profile uses the Codex ACP adapter validated for this gateway.

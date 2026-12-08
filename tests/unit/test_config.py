@@ -8,6 +8,23 @@ from pydantic import ValidationError
 from acpbox.config import Config, load_yaml_config
 
 
+def test_startup_options_default_enabled():
+    assert Config().acp.log_startup_options is True
+
+
+def test_startup_options_environment_overrides_yaml(monkeypatch, tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("acp:\n  log_startup_options: true\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_ACP_LOG_STARTUP_OPTIONS", "false")
+    assert Config.load(path).acp.log_startup_options is False
+
+
+def test_startup_options_invalid_environment_is_rejected(monkeypatch):
+    monkeypatch.setenv("ACPBOX_ACP_LOG_STARTUP_OPTIONS", "maybe")
+    with pytest.raises(ValidationError):
+        Config.load()
+
+
 def test_example_config_uses_codex_acp_command(monkeypatch):
     """The distributed YAML template selects the Codex ACP adapter."""
     monkeypatch.delenv("ACPBOX_ACP_COMMAND", raising=False)
