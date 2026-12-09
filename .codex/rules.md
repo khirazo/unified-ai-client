@@ -24,7 +24,7 @@ context and never blocks an edit. It requires `python3` and project hook trust.
 | `code-style.md` | Typing, async, errors, logging, language | always |
 | `implementation-order.md` | Layer-by-layer implementation order | `acpbox/**/*.py` |
 | `api-layer.md` | FastAPI routes, error codes, SSE contract | `acpbox/routes/**/*.py`, `acpbox/main.py`, `acpbox/schemas.py`, `acpbox/errors.py` |
-| `core-modules.md` | ACP stdio, mapping, agents, config, session store, host launchers and configuration samples | See that rule's `globs` |
+| `core-modules.md` | ACP stdio and Windows job launcher, mapping, agents, config, session store, host launchers and configuration samples | See that rule's `globs` |
 
 ## Maintenance
 

@@ -1,6 +1,6 @@
 ---
 description: Rules for the ACP stdio transport, OpenAI-ACP mapping, agent config adapters, configuration, session store, and deployment files
-globs: acpbox/acp_stdio.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, acpbox/agents/**/*.py, config.example.yaml, .env.example, llm-via-acp.ps1, llm-via-acp.sh
+globs: acpbox/acp_stdio.py, acpbox/_windows_job_child.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, acpbox/agents/**/*.py, config.example.yaml, .env.example, llm-via-acp.ps1, llm-via-acp.sh
 alwaysApply: false
 ---
 
@@ -11,7 +11,7 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 ## `acp_stdio.py` - ACP transport (`AcpRunner`)
 
 - **Framing.** One JSON-RPC 2.0 object per line, UTF-8, `json.dumps(..., ensure_ascii=False)` without embedded newlines. Reads use `readuntil(b"\n")` with the stream limit `_MAX_JSON_LINE` (32 MiB), because agents send very large lines such as tool lists.
-- **Lifecycle.** `start()` spawns the command with `cwd` = resolved workspace and `env` = process environment merged with `acp.env`, then sends `initialize` once. `stop()` sends SIGTERM, waits 5 s, then SIGKILL, and finishes the stderr drain task.
+- **Lifecycle.** `start()` spawns the command with `cwd` = resolved workspace and `env` = process environment merged with `acp.env`, then sends `initialize` once. On Windows each runner owns a separate kill-on-close Job Object; the helper joins it before launching the agent, and startup fails if ownership cannot be established. Cleanup closes the job for normal stop, errors, timeout, cancellation and process exit. On POSIX, `stop()` terminates the direct child, waits 5 s, then kills it; finish the stderr drain task on both paths. Do not infer that Windows jobs cover independently created or escaped processes.
 - **Concurrency.** Public methods (`get_agent_models`, `run_turn`, `run_turn_stream`) take `self._lock` and delegate to `_*_unsafe` methods. New operations follow the same pattern; two requests must never interleave on the pipes.
 - **Pool.** `AcpRunnerPool` leases one independent runner per operation, holds streaming leases until closure, and returns leases after cleanup. Cancellation while waiting must not affect active runners. Startup is all-or-nothing and shutdown wakes waiters and stops all processes.
 - **Request ids.** `_next_id` grows after every request the gateway sends. Responses are matched by id; messages with a `method` are notifications or agent-to-client requests.

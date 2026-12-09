@@ -14,6 +14,8 @@ On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed befor
 
 ACP uses **stdio** only: the agent is launched as a subprocess and communication is JSON-RPC over stdin/stdout (newline-delimited). The gateway relies on the `agent-client-protocol` Python SDK for ACP schema models and helpers when constructing `session/prompt` content blocks, while the stdio transport remains a simple JSON-RPC loop in the gateway.
 
+On Windows, each runner creates a separate kill-on-close Job Object. A small gateway-owned helper joins that job before it starts the configured agent, so agent descendants created through the normal Windows process-creation path are owned before they can outlive the runner. Closing the job on shutdown, cancellation, timeout, launch failure, or gateway process exit terminates its members. If job ownership cannot be established, startup fails with `acp_launch_error`; check any host job restrictions. This does not establish control of independently created or escaped processes, nor does it undo completed agent actions.
+
 ## Per-request flow
 
 For each `POST /v1/chat/completions` or `POST /v1/responses` in that worker:
@@ -57,4 +59,4 @@ Borrows an available runner and creates a session to discover selectable model I
 
 ## Shutdown
 
-When the worker shuts down, the pool rejects waiting requests and stops every ACP process, terminating a process that does not exit within the configured wait.
+When the worker shuts down, the pool rejects waiting requests and stops every ACP process, terminating a process that does not exit within the configured wait. On Windows, closing each runner's Job Object also stops its owned descendants.

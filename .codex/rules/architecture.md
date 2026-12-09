@@ -23,14 +23,14 @@ Build bottom-up. A module may import only from lower layers (and, inside `acpbox
 
 | Layer | Modules | May import from `acpbox` |
 |---|---|---|
-| L0 Foundation | `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `agents/base.py` | nothing |
+| L0 Foundation | `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py`, `agents/base.py` | nothing |
 | L1 Translation and adapters | `errors.py`, `mapping.py`, `agents/opencode.py`, `agents/claude.py`, `agents/codex.py`, `agents/cursor.py` | L0 |
 | L2 Registry | `agents/__init__.py` (`AGENT_COMMAND_MAP`, `create_adapter`, `detect_agent_type`) | L0, L1 |
 | L3 HTTP routes | `routes/models.py`, `routes/chat.py`, `routes/responses.py`, `routes/agent_config.py` | L0-L2 |
 | L4 Composition | `main.py` (`create_app`, `lifespan`, exception handler, `run`), `cli.py` | L0-L3 |
 
 What each layer may know about the outside world:
-- `acp_stdio.py` - stdlib asyncio subprocess streams plus `acp.schema` models. No OpenAI shapes, no FastAPI, no HTTP.
+- `acp_stdio.py` - stdlib asyncio subprocess streams plus `acp.schema` models. No OpenAI shapes, no FastAPI, no HTTP. `_windows_job_child.py` is a stdlib-only launcher that joins the runner's Windows job before spawning the agent.
 - `mapping.py` - pure OpenAI <-> ACP conversion using `acp` SDK helpers (`acp.text_block`) and `schemas.py`. No I/O, no runner calls.
 - `agents/*` - JSON file I/O inside the workspace only. No FastAPI.
 - `config.py` - YAML file plus environment. No other project module.

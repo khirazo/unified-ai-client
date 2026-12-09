@@ -3,15 +3,19 @@ ACP client over stdio with a configurable pool of long-lived processes per worke
 """
 
 import asyncio
+import ctypes
 import json
 import logging
 import ntpath
 import os
 import shutil
+import sys
+import uuid
 from collections import deque
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from ctypes import wintypes
 from typing import Any, Literal, Sequence
 
 import anyio
@@ -25,6 +29,61 @@ TurnStreamEvent = (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _WindowsJob:
+    """Own a Windows job until every process in its tree must be stopped."""
+
+    def __init__(self) -> None:
+        class BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong),
+                ("flags", wintypes.DWORD), ("minimum_working_set", ctypes.c_size_t),
+                ("maximum_working_set", ctypes.c_size_t), ("active_processes", wintypes.DWORD),
+                ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+                ("scheduling", wintypes.DWORD),
+            ]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "reads", "writes", "others", "read_bytes", "write_bytes", "other_bytes"
+            )]
+
+        class ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("basic", BasicLimit), ("io", IoCounters), ("process_memory", ctypes.c_size_t),
+                ("job_memory", ctypes.c_size_t), ("peak_process_memory", ctypes.c_size_t),
+                ("peak_job_memory", ctypes.c_size_t),
+            ]
+
+        self.name = f"acpbox-{uuid.uuid4()}"
+        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        self._kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        self._kernel.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+        ]
+        self._kernel.SetInformationJobObject.restype = wintypes.BOOL
+        self._kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        ctypes.set_last_error(0)
+        self._handle = self._kernel.CreateJobObjectW(None, self.name)
+        error = ctypes.get_last_error()
+        if not self._handle:
+            raise ctypes.WinError(error)
+        if error == 183:  # ERROR_ALREADY_EXISTS
+            self.close()
+            raise OSError("ACP process job already exists")
+        limits = ExtendedLimit()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not self._kernel.SetInformationJobObject(self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.get_last_error()
+            self.close()
+            raise ctypes.WinError(error)
+
+    def close(self) -> None:
+        if self._handle:
+            self._kernel.CloseHandle(self._handle)
+            self._handle = None
 
 # Default asyncio subprocess StreamReader limit is 64 KiB; ACP JSON-RPC lines (e.g. large
 # tool lists from opencode) can exceed that. Pass limit= to create_subprocess_exec and use
@@ -125,10 +184,50 @@ def _launch_error(command: Sequence[str]) -> AcpStdioError:
     """Create a sanitized launch error that identifies the configured executable."""
     executable = command[0] if command else "<unspecified>"
     executable_name = ntpath.basename(executable) or executable
+    checks = "the configured command and workspace"
+    if sys.platform == "win32":
+        checks += ", and Windows job restrictions"
     return AcpStdioError(
-        f"Unable to launch ACP agent executable {executable_name!r}; check the configured command and workspace",
+        f"Unable to launch ACP agent executable {executable_name!r}; check {checks}",
         "acp_launch_error",
     )
+
+
+async def _spawn_agent(
+    command: list[str], env: dict[str, str], workspace: str, stderr: int | None,
+) -> tuple[asyncio.subprocess.Process, _WindowsJob | None]:
+    """Launch an agent in its own Windows job before it can create descendants."""
+    job: _WindowsJob | None = None
+    proc: asyncio.subprocess.Process | None = None
+    resolved = _resolve_command(command, env)
+    try:
+        if sys.platform == "win32":
+            job = _WindowsJob()
+            helper = str(Path(__file__).with_name("_windows_job_child.py"))
+            resolved = [sys.executable, helper, job.name, *resolved]
+        proc = await asyncio.create_subprocess_exec(
+            *resolved, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=stderr, env=env, cwd=workspace, limit=_MAX_JSON_LINE,
+        )
+        if job is not None:
+            assert proc.stdout is not None
+            ready = await asyncio.wait_for(proc.stdout.readline(), timeout=30.0)
+            if ready != b"ACPBOX_WINDOWS_JOB_READY\n":
+                raise _launch_error(command)
+        return proc, job
+    except BaseException as exc:
+        if job is not None:
+            job.close()
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            with anyio.CancelScope(shield=True):
+                await proc.wait()
+        if isinstance(exc, (OSError, asyncio.TimeoutError)):
+            raise _launch_error(command) from None
+        raise
 
 
 def _serialize_prompt_blocks(blocks: Sequence[TextContentBlock | dict[str, Any]]) -> list[dict[str, Any]]:
@@ -282,6 +381,7 @@ class AcpRunner:
         self._stderr_mode = stderr_mode
         self._stderr_pipe_split = stderr_pipe_split
         self._proc: asyncio.subprocess.Process | None = None
+        self._job: _WindowsJob | None = None
         self._stdin_writer: asyncio.StreamWriter | None = None
         self._stdout_reader: asyncio.StreamReader | None = None
         self._next_id = 0
@@ -345,19 +445,7 @@ class AcpRunner:
             return
         logger.info("Starting ACP agent, stderr=%s", self._stderr_mode)
         stderr_arg = _subprocess_stderr_arg(self._stderr_mode)
-        command = _resolve_command(self._command, self._env)
-        try:
-            self._proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=stderr_arg,
-                env=self._env,
-                cwd=self._workspace_dir,
-                limit=_MAX_JSON_LINE,
-            )
-        except OSError:
-            raise _launch_error(self._command) from None
+        self._proc, self._job = await _spawn_agent(self._command, self._env, self._workspace_dir, stderr_arg)
         assert self._proc.stdin and self._proc.stdout
         self._stdin_writer = self._proc.stdin
         self._stdout_reader = self._proc.stdout
@@ -823,12 +911,16 @@ class AcpRunner:
         if self._proc is None:
             return
         p = self._proc
+        job = self._job
         stderr_task = self._stderr_drain_task
         self._stderr_drain_task = None
         self._proc = None
+        self._job = None
         self._stdin_writer = None
         self._stdout_reader = None
         self._initialized = False
+        if job is not None:
+            job.close()
         if p.returncode is not None:
             if stderr_task and not stderr_task.done():
                 stderr_task.cancel()
@@ -981,19 +1073,7 @@ async def get_agent_models(
     env_full = dict(os.environ) | env
     work_dir = _resolved_workspace_dir(workspace)
     stderr_arg = _subprocess_stderr_arg(stderr_mode)
-    resolved_command = _resolve_command(command, env_full)
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *resolved_command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=stderr_arg,
-            env=env_full,
-            cwd=work_dir,
-            limit=_MAX_JSON_LINE,
-        )
-    except OSError:
-        raise _launch_error(command) from None
+    proc, job = await _spawn_agent(command, env_full, work_dir, stderr_arg)
     assert proc.stdin and proc.stdout
     stderr_task: asyncio.Task[None] | None = None
     if stderr_mode == "pipe" and proc.stderr is not None:
@@ -1033,8 +1113,13 @@ async def get_agent_models(
                     return ids
         return [agent_name or "default"]
     finally:
+        if job is not None:
+            job.close()
         if proc.returncode is None:
-            proc.terminate()
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
             try:
                 await asyncio.wait_for(proc.wait(), timeout=5.0)
             except asyncio.TimeoutError:

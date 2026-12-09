@@ -7,7 +7,7 @@ If `AGENTS.local.md` exists, read it for environment-specific instructions. It i
 ## Repository Map
 
 - `acpbox/` - the package:
-  - `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `agents/base.py` - foundation layer, no project imports;
+  - `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py`, `agents/base.py` - foundation layer, no project imports;
   - `errors.py`, `mapping.py`, `agents/<agent>.py` - translation and agent config adapters;
   - `agents/__init__.py` - agent registry and detection by command basename;
   - `routes/` - thin FastAPI routers (models, chat, responses and sessions, agent_config);
@@ -62,7 +62,7 @@ Run `ruff check .` for linting. No `pre-commit` is configured yet.
 | Code style (typing, async, errors, language) | `.codex/rules/code-style.md` | always |
 | Implementation order (layer by layer) | `.codex/rules/implementation-order.md` | `acpbox/**/*.py` |
 | API layer (routes, error codes, SSE) | `.codex/rules/api-layer.md` | `acpbox/routes/**/*.py`, `acpbox/main.py`, `acpbox/schemas.py`, `acpbox/errors.py` |
-| Core modules (transport, mapping, adapters, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `acpbox/agents/**/*.py`, `config.example.yaml`, `.env.example`, host launchers |
+| Core modules (transport, Windows job launcher, mapping, adapters, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/_windows_job_child.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `acpbox/agents/**/*.py`, `config.example.yaml`, `.env.example`, host launchers |
 
 ## Codex
 
