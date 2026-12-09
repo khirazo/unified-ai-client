@@ -7,8 +7,39 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from acpbox.acp_stdio import AcpStdioError
+from acpbox.acp_stdio import AcpRunnerPool, AcpStdioError
+from tests.unit.test_acp_pool import FakeRunner
 from tests.unit.test_acp_stdio import _make_runner, _read_trace
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_can_complete_while_another_chat_is_running(app):
+    """A second ACP process lets a streaming request finish during a long turn."""
+    slow, fast = FakeRunner("slow"), FakeRunner("fast")
+    fast.release.set()
+    pool = AcpRunnerPool([slow, fast])
+    await pool.start()
+    app.state.runner = pool
+    pending = None
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            request = {"model": "router", "messages": [{"role": "user", "content": "hello"}]}
+            pending = asyncio.create_task(client.post("/v1/chat/completions", json=request))
+            await asyncio.wait_for(slow.entered.wait(), 1)
+            response = await asyncio.wait_for(
+                client.post("/v1/chat/completions", json={**request, "stream": True}), 1
+            )
+            assert response.status_code == 200
+            assert "fast" in response.text
+            assert "data: [DONE]" in response.text
+            assert not pending.done()
+            slow.release.set()
+            assert (await asyncio.wait_for(pending, 1)).status_code == 200
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        await pool.stop()
 
 
 @pytest.mark.parametrize("endpoint,stream", [("chat", False), ("chat", True), ("responses", False)])

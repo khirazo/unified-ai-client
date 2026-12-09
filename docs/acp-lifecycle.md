@@ -1,12 +1,12 @@
 # ACP lifecycle
 
-How the gateway talks to the ACP agent over stdio (no HTTP). **One ACP process per uvicorn worker** (started in lifespan, reused for all requests in that worker).
+How the gateway talks to ACP agents over stdio (no HTTP). Each worker maintains a pool of persistent ACP processes.
 
-## One process per worker
+## Process pool per worker
 
-The API runs under **uvicorn**. Each worker process has its own FastAPI app and its own lifespan. In lifespan the gateway starts **one** ACP agent subprocess (`asyncio.create_subprocess_exec(*resolved_command, ...)`) and stores it in `app.state.runner`. A bare executable is resolved through the subprocess `PATH` before launch; an explicit path is used unchanged. With 8 workers you get 8 ACP binary instances. The process is not terminated after each request; it is reused for the next request in the same worker. On worker shutdown, the gateway calls `runner.stop()` to terminate the ACP process.
+Each Uvicorn worker starts `acp.processes` agent subprocesses (default 1, range 1–8) and stores their pool in `app.state.runner`. A bare executable is resolved through the subprocess `PATH`; an explicit path is used unchanged. Startup fails and cleans up all attempted processes if any initialization fails. All processes share the configured command, workspace, environment and agent credentials. Total process count is workers multiplied by `acp.processes`; worker session records remain isolated.
 
-After initialization, each worker normally creates a discovery session and logs a bounded snapshot of advertised mode, model and effort IDs without sending a prompt. A configured mode is applied in that session. Failed discovery is best effort: the runner discards an interrupted process and restarts it on the next request. Discovery waits up to 30 seconds plus cleanup before readiness; several workers create several sessions. Set `acp.log_startup_options` to false to skip it. Session creation and mode selection can have agent-specific side effects, and the snapshot need not match later sessions. Option IDs can be sensitive, and output filtering cannot guarantee secret removal.
+After initialization, each worker normally creates one discovery session on an available process and logs a bounded snapshot of advertised mode, model and effort IDs without sending a prompt. A configured mode is applied in that session. Failed discovery is best effort: the affected runner discards an interrupted process and restarts it on its next request. Discovery waits up to 30 seconds plus cleanup before readiness. Set `acp.log_startup_options` to false to skip it. The snapshot need not match later sessions or other processes. Option IDs can be sensitive, and output filtering cannot guarantee secret removal.
 
 For each turn, the gateway includes a common advisory instruction against using agent-native tools and encourages available client-provided tools when needed. Agent compliance is not guaranteed; ACP permission responses only cover permission requests the agent sends. The gateway does not claim that agent tools were blocked or that absent notifications prove no operation occurred.
 
@@ -14,14 +14,14 @@ On Windows, a two-worker CLI test with Python 3.14 and Uvicorn 0.55 failed befor
 
 ACP uses **stdio** only: the agent is launched as a subprocess and communication is JSON-RPC over stdin/stdout (newline-delimited). The gateway relies on the `agent-client-protocol` Python SDK for ACP schema models and helpers when constructing `session/prompt` content blocks, while the stdio transport remains a simple JSON-RPC loop in the gateway.
 
-## Per-request flow (same process)
+## Per-request flow
 
 For each `POST /v1/chat/completions` or `POST /v1/responses` in that worker:
 
-1. **Lock** – The runner uses an asyncio lock so only one request at a time uses the process (stdio is single-stream).
+1. **Lease** – A request waits for an available runner and holds it until its response or stream is finished. Each runner also uses an asyncio lock because its stdio is a single stream.
 2. **Initialize** – If not yet done, send JSON-RPC `initialize`; wait for result.
 3. **Session** – Send `session/new` with `cwd` set to the configured **workspace** (`acp.workspace` / **`ACPBOX_ACP_WORKSPACE`**, default `./workspace`) and empty `mcpServers`; receive `sessionId`.
-4. **Mode** – If the request has a `model` (mode id), send `session/set_mode` with that `modeId`.
+4. **Selection** – Apply the configured ACP mode and validate the request model and effort against that session.
 5. **Prompt** – Send `session/prompt` with `sessionId` and prompt content blocks (from OpenAI messages). Read messages from stdout until the `session/prompt` response:
    - On `session/update` with `agent_message_chunk`: append text to the aggregated reply.
    - On `session/request_permission`: `deny` (the default) returns a cancelled outcome. `allow_once` selects an offered `allow_once` option by ID; if none is available, it returns cancelled. Both streaming and non-streaming turns use this policy.
@@ -31,7 +31,7 @@ In `pipe` mode, agent stderr is drained and discarded without forwarding its con
 
 When a turn is cancelled, times out, or a response stream closes before completion, the gateway sends `session/cancel` when a session is known and stops the affected process. The next request starts a fresh process. A timeout is reported as an ACP gateway error; once an SSE response has started, its HTTP status cannot be changed.
 
-Chat and Responses also cancel pending work on an HTTP disconnect before response headers are sent. If the request is still waiting for the worker lock, the current turn and its process are left alone. Cancellation is best effort and cannot roll back agent actions already performed.
+Chat and Responses also cancel pending work on an HTTP disconnect before response headers are sent. A request cancelled while waiting does not consume a runner or interrupt active turns. Cancellation is best effort and cannot roll back agent actions already performed. Waiting requests have no separate queue limit or fairness guarantee.
 
 Agent permission requests received while initializing or setting session options use the same configured permission policy as requests during a prompt. Other agent requests during these operations receive a JSON-RPC method-not-found response.
 
@@ -53,8 +53,8 @@ The gateway manages the agent's permissions through its native config file (e.g.
 
 ## GET /v1/models
 
-Uses the worker's ACP process: `initialize` (if not yet done) and `session/new`, then reads **modes.availableModes** from the `session/new` result. The `id` of each mode (e.g. `plan`, `build` for OpenCode) is returned as an OpenAI model. If the agent does not report modes, the gateway uses the agent name from `initialize` or `"default"`. If the agent fails, the gateway returns 503.
+Borrows an available runner and creates a session to discover selectable model IDs or return an explicitly configured router alias. The result is a snapshot from that process, not a guarantee that all processes report identical capabilities. Each turn validates its selection against its own session. If discovery fails, the gateway returns an error.
 
 ## Shutdown
 
-When the worker shuts down (e.g. uvicorn receives SIGTERM), the lifespan context exits and the gateway calls `runner.stop()`: it sends SIGTERM to the ACP process, then SIGKILL if it does not exit within a few seconds.
+When the worker shuts down, the pool rejects waiting requests and stops every ACP process, terminating a process that does not exit within the configured wait.

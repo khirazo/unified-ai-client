@@ -10,9 +10,9 @@ ACPBox is an OpenAI-compatible HTTP gateway (FastAPI served by uvicorn) in front
 
 ## Runtime Invariants
 
-- **One ACP process per uvicorn worker.** It is started in the FastAPI lifespan (`acpbox/main.py`), stored as `app.state.runner`, reused by every request of that worker, and stopped on shutdown.
+- **One ACP process pool per uvicorn worker.** FastAPI lifespan starts `acp.processes` independent runners (default 1), stores the pool as `app.state.runner`, and stops all runners on shutdown. A request leases one runner through completion or stream closure; distinct runners may execute concurrently.
 - **One ACP session per request.** `session/new` (with `cwd` = resolved `acp.workspace` and `mcpServers: []`) -> configured ACP mode -> OpenAI model and effort selection -> `session/prompt`.
-- **stdio is a single stream.** All access to the process goes through `AcpRunner` methods guarded by its `asyncio.Lock`. Nothing else reads or writes the pipes.
+- **stdio is a single stream per runner.** All access to each process goes through its `AcpRunner` methods guarded by its `asyncio.Lock`. Nothing else reads or writes the pipes; pool leases must survive cancellation and streaming cleanup.
 - **Models are LLM selections**, discovered from ACP configuration options or an explicitly configured router ID. ACP modes are managed separately.
 - **Gateway state is in memory and per worker** (`session_store`). Anything that must be shared across workers lives on disk (agent config files) or outside the gateway.
 - **Permissions live in the agent's native config file** inside the workspace. The next `session/new` picks up changes; the process is not restarted.

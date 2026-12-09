@@ -8,6 +8,26 @@ from pydantic import ValidationError
 from acpbox.config import Config, load_yaml_config
 
 
+def test_process_pool_size_defaults_to_one():
+    """Existing installations continue to run one ACP process per worker."""
+    assert Config().acp.processes == 1
+
+
+def test_process_pool_size_environment_overrides_yaml(monkeypatch, tmp_path):
+    """The ACP process count can be configured per worker."""
+    path = tmp_path / "config.yaml"
+    path.write_text("acp:\n  processes: 2\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_ACP_PROCESSES", "3")
+    assert Config.load(path).acp.processes == 3
+
+
+@pytest.mark.parametrize("size", [0, 9])
+def test_process_pool_size_rejects_out_of_range(size):
+    """Invalid process counts are rejected before startup."""
+    with pytest.raises(ValidationError):
+        Config(acp={"processes": size})
+
+
 def test_startup_options_default_enabled():
     assert Config().acp.log_startup_options is True
 

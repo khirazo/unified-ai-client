@@ -1,20 +1,20 @@
 # LLM via ACP
 
-OpenAI-compatible HTTP API that acts as a **gateway to the Agent Client Protocol (ACP)**. Clients use the usual OpenAI endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/responses`); the gateway runs the API with **uvicorn** and keeps **one ACP agent process per worker** over **stdio** (JSON-RPC), not HTTP.
+OpenAI-compatible HTTP API that acts as a **gateway to the Agent Client Protocol (ACP)**. Clients use the usual OpenAI endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/responses`); each **uvicorn** worker maintains a configurable pool of ACP processes over **stdio** (JSON-RPC).
 
 > **Project status:** LLM via ACP is an independent, unofficial project derived from ACPBox. To preserve compatibility, its Python distribution name, `acpbox` CLI, Python module, API contract, and `ACPBOX_*` environment variables remain unchanged.
 
 ## Problem
 
-Many tools and SDKs expect an OpenAI-style API. ACP agents (e.g. [OpenCode](https://github.com/sst/opencode) via `opencode acp`, or **Cursor Agent** via `agent acp`) speak the [Agent Client Protocol](https://agentclientprotocol.com) over stdin/stdout. This gateway provides a single HTTP entry point: one base URL, OpenAI-shaped API, with one ACP binary instance per uvicorn worker.
+Many tools and SDKs expect an OpenAI-style API. ACP agents (e.g. [OpenCode](https://github.com/sst/opencode) via `opencode acp`, or **Cursor Agent** via `agent acp`) speak the [Agent Client Protocol](https://agentclientprotocol.com) over stdin/stdout. This gateway provides a single HTTP entry point: one base URL and an OpenAI-shaped API.
 
 An opt-in experimental client-tool bridge supports Chat function calls with limited schemas in JSON and SSE responses. It relies on agent-generated text, so behavior and client compatibility are not guaranteed; see [API mapping](docs/api-mapping.md) before enabling it.
 
 ## How it works
 
 1. **Config** – YAML and env define the agent command, env vars, and **workspace** (`ACPBOX_ACP_WORKSPACE`, default `./workspace`) passed as ACP `session/new` `cwd`.
-2. **One ACP process per worker** – The app runs under **uvicorn**. In lifespan each worker starts **one** ACP agent subprocess and keeps it for the worker's lifetime. With 8 workers you get 8 ACP binary instances. ACP uses **stdio** only (JSON-RPC, newline-delimited).
-3. **Reuse per request** – Each request in that worker uses the same process: `session/new` -> optional `session/set_mode` -> `session/prompt`, then the response is returned. The process is not terminated after each request.
+2. **ACP process pool** – Each worker starts `acp.processes` agent subprocesses (default 1) and keeps them for the worker's lifetime. ACP uses **stdio** only (JSON-RPC, newline-delimited).
+3. **Reuse per request** – Each request borrows an available process for `session/new`, selection and `session/prompt`; separate processes can serve requests concurrently. The process is reused after the request.
 4. **Translation** – OpenAI requests are converted to ACP JSON-RPC; ACP content (e.g. `session/update` agent_message_chunk) is converted back to OpenAI chat/responses format.
    - `GET /v1/models` – Discovers model selection options from a new agent session, or exposes an explicitly configured router model ID.
    - `POST /v1/chat/completions` – `model` selects an advertised LLM model or configured router ID; `reasoning_effort` selects an advertised effort. Agent mode is configured separately. Text-only input; supports JSON and SSE responses.
@@ -32,14 +32,14 @@ sequenceDiagram
     participant Gateway
     participant AgentProcess
 
-    Note over Gateway,AgentProcess: One ACP process per uvicorn worker (started in lifespan)
+    Note over Gateway,AgentProcess: One available ACP process from the worker pool
     Client->>Gateway: GET /v1/models
     Gateway->>AgentProcess: initialize, session/new (reuse process)
-    AgentProcess-->>Gateway: modes (e.g. plan, build)
+    AgentProcess-->>Gateway: model options or configured router alias
     Gateway-->>Client: list of models
 
     Client->>Gateway: POST /v1/chat/completions
-    Gateway->>AgentProcess: session/new, session/prompt (same process)
+    Gateway->>AgentProcess: session/new, session/prompt
     AgentProcess-->>Gateway: session/update, session/prompt result
     Gateway-->>Client: chat completion
 ```
@@ -89,7 +89,7 @@ Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows a
 
    A bare executable is resolved using the ACP subprocess `PATH` (including Windows `PATHEXT`, so an npm `bob.cmd` wrapper can be used as `command: ["bob", "acp"]`). Use an absolute path if the binary is not on `PATH` (e.g. `["/home/you/.local/bin/agent","acp"]`). Cursor Agent must be installed and logged in (`agent login`) so the subprocess can reach your account.
 
-3. **Run** – Start **`acpbox`** with **`ACPBOX_CONFIG_PATH`** (and other env vars) as needed. Use **`gateway.workers`** in YAML or **`ACPBOX_GATEWAY_WORKERS`** for worker count (one ACP subprocess per worker). **`ACPBOX_GATEWAY_THREADS`** is forwarded into **`uvicorn.run`** only if your uvicorn supports a `threads=` argument (many builds do not; ASGI uses **asyncio** per process).
+3. **Run** – Start **`acpbox`** with **`ACPBOX_CONFIG_PATH`** (and other env vars) as needed. To handle a few requests concurrently, set `acp.processes: 2` or `ACPBOX_ACP_PROCESSES=2`; the permitted range is 1–8 per worker. The total is `gateway.workers * acp.processes`. Processes share the workspace and agent authentication; check agent concurrency, resource usage and provider limits first. The tested Windows multi-worker startup problem remains unresolved; use one worker there. See [configuration](docs/config.md) for limits and recovery behavior. **`ACPBOX_GATEWAY_THREADS`** is forwarded into **`uvicorn.run`** only if your uvicorn supports a `threads=` argument.
 
 4. **Use** – Point any OpenAI client at `http://localhost:8080/v1` (or your host/port). List models, call chat completions or responses; the gateway translates to ACP and back.
 

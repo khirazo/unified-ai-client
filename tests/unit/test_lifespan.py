@@ -10,6 +10,35 @@ from acpbox.main import _log_startup_options, _log_startup_snapshot, lifespan
 
 
 @pytest.mark.asyncio
+async def test_lifespan_starts_and_stops_configured_processes(monkeypatch):
+    """The worker exposes a pool and manages every configured ACP process."""
+    instances = []
+
+    class FakeRunner:
+        def __init__(self, **kwargs):
+            self.started = False
+            self.stopped = False
+            instances.append(self)
+
+        async def start(self):
+            self.started = True
+
+        async def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr("acpbox.main.AcpRunner", FakeRunner)
+    app = SimpleNamespace(state=SimpleNamespace(
+        config=Config(acp={"processes": 2, "log_startup_options": False})
+    ))
+    async with lifespan(app):
+        assert len(instances) == 2
+        assert all(r.started for r in instances)
+        assert not any(r.stopped for r in instances)
+    assert all(r.stopped for r in instances)
+    assert app.state.runner is None
+
+
+@pytest.mark.asyncio
 async def test_lifespan_passes_permission_policy_to_runner(monkeypatch):
     """The configured policy reaches the worker's ACP runner."""
     captured = {}
@@ -71,9 +100,12 @@ async def test_startup_discovery_is_opt_out_and_logs_safe_choices(monkeypatch, c
 
 @pytest.mark.asyncio
 async def test_startup_discovery_error_is_best_effort_and_redacted(monkeypatch, caplog):
+    instances = []
+
     class FakeRunner:
         def __init__(self, **kwargs):
             self.stopped = False
+            instances.append(self)
 
         async def start(self):
             pass
@@ -90,7 +122,7 @@ async def test_startup_discovery_error_is_best_effort_and_redacted(monkeypatch, 
     async with lifespan(app):
         runner = app.state.runner
         assert runner is not None
-    assert runner.stopped
+    assert instances[0].stopped
     assert "acp_auth_required" in caplog.text
     assert "private-error" not in caplog.text
 
@@ -162,6 +194,9 @@ async def test_initialize_failure_still_prevents_startup(monkeypatch):
 
         async def start(self):
             raise AcpStdioError("initialization failed", "acp_auth_required")
+
+        async def stop(self):
+            pass
 
     monkeypatch.setattr("acpbox.main.AcpRunner", FakeRunner)
     app = SimpleNamespace(state=SimpleNamespace(config=Config()))

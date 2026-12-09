@@ -1,6 +1,6 @@
 # Example LLM via ACP config. Copy to config.yaml and adjust.
 # Every option can be overridden via environment variables (see .env.example).
-# ACP uses stdio (one agent process per request); no HTTP to the agent.
+# ACP uses persistent subprocesses over stdio; no HTTP to the agent.
 
 acp:
   command:
@@ -9,6 +9,8 @@ acp:
     - "@agentclientprotocol/codex-acp@2.5.0"
   env: {}
   workspace: "./workspace"
+  # Independent ACP processes per worker (1-8). Increase only after evaluating agent concurrency.
+  processes: 1
   permission_policy: deny
   # Startup option IDs can be sensitive; set false to skip discovery and logging.
   log_startup_options: true

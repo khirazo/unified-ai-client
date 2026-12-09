@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from acp.schema import RequestPermissionResponse
 
-from acpbox.acp_stdio import AcpRunner, AcpStdioError, _resolve_command, get_agent_models
+from acpbox.acp_stdio import AcpRunner, AcpRunnerPool, AcpStdioError, _resolve_command, get_agent_models
 
 
 @pytest.mark.parametrize("launch_path", ["runner", "one_shot"])
@@ -277,6 +277,36 @@ def _make_runner(tmp_path: Path, scenario: str = "normal", **kwargs) -> tuple[Ac
 
 def _read_trace(trace: Path) -> list[dict]:
     return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.asyncio
+async def test_pool_isolates_interrupted_fake_agent_from_concurrent_turn(tmp_path: Path):
+    """Stopping an interrupted subprocess does not stop a different active runner."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    slow_runner, trace = _make_runner(first)
+    fast_runner, _ = _make_runner(second)
+    pool = AcpRunnerPool([slow_runner, fast_runner])
+    await pool.start()
+    slow = asyncio.create_task(pool.run_turn([{"type": "text", "text": "slow"}]))
+    try:
+        async with asyncio.timeout(5):
+            while not trace.exists() or not any(m.get("method") == "session/prompt" for m in _read_trace(trace)):
+                await asyncio.sleep(0.02)
+        result = await asyncio.wait_for(pool.run_turn([{"type": "text", "text": "fast"}]), 5)
+        assert result[0] == "reply session-1"
+        assert not slow.done()
+        slow.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await slow
+        assert (await asyncio.wait_for(pool.run_turn([{"type": "text", "text": "again"}]), 5))[0].startswith("reply")
+    finally:
+        if not slow.done():
+            slow.cancel()
+            await asyncio.gather(slow, return_exceptions=True)
+        await pool.stop()
 
 
 class TestAcpRunner:

@@ -1,4 +1,4 @@
-"""FastAPI app: one ACP process per uvicorn worker (lifespan), OpenAI-compatible routes."""
+"""FastAPI app: ACP process pool per uvicorn worker, OpenAI-compatible routes."""
 
 import inspect
 import logging
@@ -12,7 +12,7 @@ from typing import Any, AsyncGenerator
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from acpbox.acp_stdio import AcpRunner, AcpStdioError
+from acpbox.acp_stdio import AcpRunner, AcpRunnerPool, AcpStdioError
 from acpbox.agents import create_adapter
 from acpbox.config import Config
 from acpbox.errors import register_openai_validation_handler
@@ -70,7 +70,7 @@ def _log_startup_snapshot(snapshot: dict, label: str, config: Config) -> None:
     startup_logger.info("ACP options: effort choices apply only to the current model snapshot")
 
 
-async def _log_startup_options(runner: AcpRunner, config: Config) -> None:
+async def _log_startup_options(runner: AcpRunnerPool, config: Config) -> None:
     started = time.monotonic()
     startup_logger.info("ACP options: discovery started")
     try:
@@ -100,19 +100,22 @@ async def _log_startup_options(runner: AcpRunner, config: Config) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Start one ACP agent process per worker; stop on shutdown. With 8 workers you get 8 ACP instances."""
+    """Start the configured ACP pool for this worker and stop it on shutdown."""
     config = app.state.config
-    runner = AcpRunner(
-        command=config.acp.command,
-        env=config.acp.env,
-        workspace=config.acp.workspace,
-        stderr_mode=config.acp.stderr,
-        stderr_pipe_split=config.acp.stderr_pipe_split,
-        permission_policy=config.acp.permission_policy,
-        mode=config.acp.mode,
-        default_effort=config.acp.default_effort,
-        router_model=config.acp.router_model,
-    )
+    runner = AcpRunnerPool([
+        AcpRunner(
+            command=config.acp.command,
+            env=config.acp.env,
+            workspace=config.acp.workspace,
+            stderr_mode=config.acp.stderr,
+            stderr_pipe_split=config.acp.stderr_pipe_split,
+            permission_policy=config.acp.permission_policy,
+            mode=config.acp.mode,
+            default_effort=config.acp.default_effort,
+            router_model=config.acp.router_model,
+        )
+        for _ in range(config.acp.processes)
+    ])
     try:
         await runner.start()
     except AcpStdioError as e:

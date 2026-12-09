@@ -1,9 +1,5 @@
 """
-ACP client over stdio: one long-lived agent process per worker (uvicorn worker).
-
-Each worker holds one AcpRunner that keeps a single ACP subprocess; all requests
-in that worker reuse it (session/new + session/prompt per request). With 8 workers
-you get 8 ACP binary instances. See docs/agent-client-protocol/docs/protocol/transports.mdx.
+ACP client over stdio with a configurable pool of long-lived processes per worker.
 """
 
 import asyncio
@@ -12,6 +8,8 @@ import logging
 import ntpath
 import os
 import shutil
+from collections import deque
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, Literal, Sequence
@@ -255,7 +253,7 @@ async def _request(
 
 class AcpRunner:
     """
-    One ACP agent process per worker. Started in lifespan, reused for all requests in this worker.
+    One ACP agent process, started in lifespan and reused for requests in this worker.
     Use a lock so only one request at a time uses the process (stdio is single-stream).
     """
 
@@ -345,7 +343,7 @@ class AcpRunner:
         """Spawn the ACP process and run initialize."""
         if self._proc is not None:
             return
-        logger.info("Starting ACP agent (one per worker), stderr=%s", self._stderr_mode)
+        logger.info("Starting ACP agent, stderr=%s", self._stderr_mode)
         stderr_arg = _subprocess_stderr_arg(self._stderr_mode)
         command = _resolve_command(self._command, self._env)
         try:
@@ -858,6 +856,112 @@ class AcpRunner:
                     await stderr_task
                 except asyncio.CancelledError:
                     pass
+
+
+class AcpRunnerPool:
+    """Coordinate independent ACP runners in one worker."""
+
+    def __init__(self, runners: list[AcpRunner]) -> None:
+        if not runners:
+            raise ValueError("ACP pool must contain at least one runner")
+        self._runners = runners
+        self._available: deque[AcpRunner] = deque()
+        self._condition = asyncio.Condition()
+        self._state = "new"
+
+    async def start(self) -> None:
+        """Start every runner before accepting requests; roll back partial startup."""
+        if self._state != "new":
+            raise RuntimeError("ACP pool already started or stopped")
+        attempted: list[AcpRunner] = []
+        try:
+            for runner in self._runners:
+                attempted.append(runner)
+                await runner.start()
+        except BaseException:
+            self._state = "stopped"
+            with anyio.CancelScope(shield=True):
+                results = await asyncio.gather(*(runner.stop() for runner in attempted), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    logger.error("ACP runner cleanup failed during pool startup")
+            raise
+        async with self._condition:
+            self._available.extend(self._runners)
+            self._state = "running"
+            self._condition.notify_all()
+
+    async def stop(self) -> None:
+        """Reject waiting requests and stop all runners."""
+        with anyio.CancelScope(shield=True):
+            async with self._condition:
+                if self._state == "stopped":
+                    return
+                self._state = "stopped"
+                self._available.clear()
+                self._condition.notify_all()
+            results = await asyncio.gather(*(runner.stop() for runner in self._runners), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+
+    @asynccontextmanager
+    async def _lease(self) -> AsyncGenerator[AcpRunner, None]:
+        async with self._condition:
+            await self._condition.wait_for(lambda: bool(self._available) or self._state != "running")
+            if self._state != "running":
+                raise AcpStdioError("ACP pool is not running")
+            runner = self._available.popleft()
+        try:
+            yield runner
+        finally:
+            with anyio.CancelScope(shield=True):
+                async with self._condition:
+                    if self._state == "running":
+                        self._available.append(runner)
+                        self._condition.notify_all()
+
+    async def get_agent_models(self) -> list[str]:
+        async with self._lease() as runner:
+            return await runner.get_agent_models()
+
+    async def get_capabilities(self) -> dict[str, dict[str, Any] | None]:
+        async with self._lease() as runner:
+            return await runner.get_capabilities()
+
+    async def discover_startup_options(self) -> tuple[
+        dict[str, dict[str, Any] | None], dict[str, dict[str, Any] | None] | None, str
+    ]:
+        async with self._lease() as runner:
+            return await runner.discover_startup_options()
+
+    async def run_turn(
+        self,
+        prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
+        mode_id: str | None = None,
+        request_timeout: float = 300.0,
+        *,
+        model_id: str | None = None,
+        effort: str | None = None,
+    ) -> tuple[str, str, list[dict[str, Any]]]:
+        async with self._lease() as runner:
+            return await runner.run_turn(prompt_blocks, mode_id, request_timeout, model_id=model_id, effort=effort)
+
+    async def run_turn_stream(
+        self,
+        prompt_blocks: Sequence[TextContentBlock | dict[str, Any]],
+        mode_id: str | None = None,
+        request_timeout: float = 300.0,
+        *,
+        model_id: str | None = None,
+        effort: str | None = None,
+    ) -> AsyncGenerator[TurnStreamEvent, None]:
+        async with self._lease() as runner:
+            async with aclosing(runner.run_turn_stream(
+                prompt_blocks, mode_id, request_timeout, model_id=model_id, effort=effort
+            )) as stream:
+                async for event in stream:
+                    yield event
 
 
 # Standalone helpers for tests or one-off use (spawn per call)

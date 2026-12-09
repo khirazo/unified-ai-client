@@ -46,6 +46,10 @@ def _parse_dict_from_env(v: dict[str, str] | str) -> dict[str, str]:
 class AcpConfig(BaseModel):
     """ACP agent process settings (stdio). Overridable via ACPBOX_ACP_* env."""
 
+    processes: int = Field(
+        default=1, ge=1, le=8,
+        description="ACP processes per uvicorn worker (1-8). Env: ACPBOX_ACP_PROCESSES.",
+    )
     command: list[str] = Field(
         default_factory=lambda: ["opencode", "acp"],
         description="Command to start the ACP agent (list of strings). Env: ACPBOX_ACP_COMMAND as JSON array.",
@@ -97,7 +101,7 @@ class GatewayConfig(BaseModel):
     workers: int = Field(
         default=1,
         ge=1,
-        description="Uvicorn worker processes (one ACP subprocess per worker). Env: ACPBOX_GATEWAY_WORKERS.",
+        description="Uvicorn worker processes. Env: ACPBOX_GATEWAY_WORKERS.",
     )
     threads: int = Field(
         default=1,
@@ -140,6 +144,9 @@ class Config(BaseModel):
             return None
 
         # ACP overrides
+        processes_raw = _env_get("ACPBOX_ACP_PROCESSES", "ACP_PROCESSES")
+        if processes_raw is not None and processes_raw.strip():
+            acp_data["processes"] = int(processes_raw)
         startup_options_raw = _env_get("ACPBOX_ACP_LOG_STARTUP_OPTIONS", "ACP_LOG_STARTUP_OPTIONS")
         if startup_options_raw is not None and startup_options_raw.strip():
             acp_data["log_startup_options"] = startup_options_raw.strip()

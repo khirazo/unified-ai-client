@@ -18,7 +18,7 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 
 ## Gateway Architecture
 
-- **One ACP process per uvicorn worker**: The API runs under **uvicorn**. In FastAPI lifespan each worker starts **one** ACP agent subprocess and keeps it for the worker's lifetime. With 8 workers you get 8 ACP binary instances. All requests in that worker reuse the same process (session/new + session/prompt per request; the process is not terminated after each request). ACP uses stdio only (JSON-RPC); no HTTP to the agent.
+- **ACP process pool per uvicorn worker**: FastAPI lifespan starts `acp.processes` persistent subprocesses per worker (default 1, range 1–8). Each request borrows one process for its ACP session; processes can run concurrently. Total processes are `gateway.workers * acp.processes`. ACP uses stdio only (JSON-RPC).
 - **Startup discovery**: By default each worker creates a session to log a bounded options snapshot before readiness. This is best effort and can be disabled with `acp.log_startup_options`; see [ACP lifecycle](acp-lifecycle.md).
 - **Workspace**: `acp.workspace` / **`ACPBOX_ACP_WORKSPACE`** is resolved to an absolute path and sent as the ACP `session/new` **`cwd`** (project root for the agent). Default: `./workspace` (repo dir `workspace/` with a `.gitignore` that ignores all files except itself).
 - **Permission requests**: `acp.permission_policy` defaults to `deny`; `allow_once` automatically selects an agent-offered one-time approval. This is separate from native agent configuration.
@@ -26,7 +26,7 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 - **Models list**: `GET /v1/models` reads the agent's model selector or an explicitly configured router model ID. ACP mode is configured separately. On agent failure, the gateway returns 503.
 - **Initial text contract**: Chat Completions and Responses accept text input and return text output. Unsupported content types, known unsupported parameters, unknown top-level request fields, and invalid request shapes return HTTP 400 with an OpenAI-shaped `invalid_input` error. Chat Completions supports SSE; Responses does not.
 - **Experimental client tools**: when explicitly enabled, Chat can return one validated, prompt-mediated client function call as JSON or SSE; the HTTP client executes it and returns the result. Responses tools are not supported. See [API mapping](api-mapping.md) for limits.
-- **Dependencies**: The app is served with **uvicorn** (in `requirements.txt`). For production, run with `uvicorn ... --workers N` to get N ACP instances.
+- **Dependencies**: The app is served with **uvicorn** (in `requirements.txt`). Windows multi-worker startup remains unresolved in the tested configuration; use one worker and the ACP pool for concurrency.
 
 ## API Mapping (summary)
 

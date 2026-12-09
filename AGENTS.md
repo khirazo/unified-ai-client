@@ -1,6 +1,6 @@
 # LLM via ACP - Agent Brief
 
-LLM via ACP is an independent, unofficial OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client Protocol (ACP) agents, derived from ACPBox. It preserves the `acpbox` Python distribution, CLI, module/API names, and `ACPBOX_*` environment variables for compatibility. Each uvicorn worker spawns one ACP agent subprocess (OpenCode `opencode acp`, Cursor `agent acp`, Claude `claude-agent-acp`, Codex `codex-acp`) and talks newline-delimited JSON-RPC 2.0 to it over stdio. Clients call `/v1/models`, `/v1/chat/completions` (JSON or SSE), and `/v1/responses`; `/v1/agent/*` manages agent permissions by editing the agent's native config file inside the workspace.
+LLM via ACP is an independent, unofficial OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client Protocol (ACP) agents, derived from ACPBox. It preserves the `acpbox` Python distribution, CLI, module/API names, and `ACPBOX_*` environment variables for compatibility. Each uvicorn worker starts a configurable pool of ACP agent subprocesses (OpenCode `opencode acp`, Cursor `agent acp`, Claude `claude-agent-acp`, Codex `codex-acp`) and talks newline-delimited JSON-RPC 2.0 over stdio. Clients call `/v1/models`, `/v1/chat/completions` (JSON or SSE), and `/v1/responses`; `/v1/agent/*` manages agent permissions by editing the agent's native config file inside the workspace.
 
 If `AGENTS.local.md` exists, read it for environment-specific instructions. It is local and gitignored.
 
@@ -11,7 +11,7 @@ If `AGENTS.local.md` exists, read it for environment-specific instructions. It i
   - `errors.py`, `mapping.py`, `agents/<agent>.py` - translation and agent config adapters;
   - `agents/__init__.py` - agent registry and detection by command basename;
   - `routes/` - thin FastAPI routers (models, chat, responses and sessions, agent_config);
-  - `main.py`, `cli.py` - app factory, lifespan with the per-worker `AcpRunner`, uvicorn entrypoint.
+  - `main.py`, `cli.py` - app factory, lifespan with the per-worker ACP pool, uvicorn entrypoint.
 - `tests/` - `conftest.py` (`MockRunner`, `app`, `client`), route tests `test_*.py`, pure unit tests in `tests/unit/`.
 - `docs/` - `spec.md`, `api-mapping.md`, `acp-lifecycle.md`, `config.md`, `deployment.md`, and `upstream-specifications.md`. Consult the latter for canonical upstream specification URLs and fixed references; do not vendor upstream checkouts into this repository.
 - Operator files - `config.example.yaml`, `.env.example`, `llm-via-acp.ps1`, `llm-via-acp.sh`.
