@@ -6,6 +6,8 @@ This project is an **ACP (Agent Client Protocol) Gateway**: it exposes an OpenAI
 
 The gateway now uses the official Python SDK `agent-client-protocol` for ACP schema models and helpers. Content blocks for `session/prompt` are built via SDK helpers (for example `acp.text_block`) and validated against `acp.schema` so payloads stay in sync with upstream ACP releases.
 
+Chat and Responses cancel pending ACP work when the client disconnects. A queued request does not interrupt the active turn; an interrupted active turn triggers agent process recovery. Completed agent actions cannot be rolled back.
+
 ## Agent Client Protocol (ACP)
 
 ACP is a standard for communication between AI agents and clients. Key facts:

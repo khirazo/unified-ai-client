@@ -1,6 +1,5 @@
 """OpenAI /v1/chat/completions via per-worker ACP runner."""
 
-import asyncio
 import json
 import time
 import uuid
@@ -18,6 +17,7 @@ from acpbox.mapping import (
     chat_completion_chunk_sse_dict,
     openai_messages_to_acp_prompt_blocks,
 )
+from acpbox.routes.disconnect import until_disconnect
 from acpbox.schemas import CreateChatCompletionRequest
 from acpbox.schemas import ChatCompletionToolChoiceMessage
 from acpbox.tool_bridge import build_tool_prompt, parse_tool_call, validate_tool_definitions
@@ -62,10 +62,9 @@ async def create_chat_completion(
             prompt = build_tool_prompt([m.model_dump(exclude_unset=True) for m in body.messages], active_tools)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=openai_error_body("Invalid tool request", "invalid_input")) from e
-        if body.stream:
-            result = await _tool_completion_until_disconnect(request, body, prompt, schemas if active_tools else {})
-        else:
-            result = await _tool_completion(request, body, prompt, schemas if active_tools else {})
+        result = await until_disconnect(
+            request, _tool_completion(request, body, prompt, schemas if active_tools else {}),
+        )
         if body.stream:
             return _tool_sse_response(result, body)
         return result
@@ -96,17 +95,18 @@ async def create_chat_completion(
 
     if body.stream:
         return await _chat_completion_stream(
+            request=request,
             runner=runner,
             body=body,
             prompt_blocks=prompt_blocks,
         )
 
     try:
-        text, stop_reason, acp_updates = await runner.run_turn(
+        text, stop_reason, acp_updates = await until_disconnect(request, runner.run_turn(
             prompt_blocks=prompt_blocks,
             model_id=body.model,
             effort=body.reasoning_effort,
-        )
+        ))
     except AcpStdioError as e:
         raise HTTPException(
             status_code=400 if e.code in ("invalid_model", "invalid_effort") else 503,
@@ -164,27 +164,6 @@ async def _tool_completion(request: Request, body: CreateChatCompletionRequest, 
     return response
 
 
-async def _tool_completion_until_disconnect(request: Request, body: CreateChatCompletionRequest,
-                                            prompt: str, schemas: dict) -> Any:
-    async def wait_disconnect() -> None:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
-    completion = asyncio.create_task(_tool_completion(request, body, prompt, schemas))
-    disconnect = asyncio.create_task(wait_disconnect())
-    try:
-        done, _ = await asyncio.wait((completion, disconnect), return_when=asyncio.FIRST_COMPLETED)
-        if disconnect in done:
-            await disconnect
-            raise asyncio.CancelledError()
-        return await completion
-    finally:
-        for task in (completion, disconnect):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(completion, disconnect, return_exceptions=True)
-
-
 def _tool_sse_response(response: Any, body: CreateChatCompletionRequest) -> StreamingResponse:
     """Emit a fully validated tool response as OpenAI-compatible chunks."""
     choice = response.choices[0]
@@ -209,6 +188,7 @@ def _tool_sse_response(response: Any, body: CreateChatCompletionRequest) -> Stre
 
 async def _chat_completion_stream(
     *,
+    request: Request,
     runner: Any,
     body: CreateChatCompletionRequest,
     prompt_blocks: list[Any],
@@ -224,7 +204,7 @@ async def _chat_completion_stream(
     )
     aiter = agen.__aiter__()
     try:
-        first_evt = await aiter.__anext__()
+        first_evt = await until_disconnect(request, aiter.__anext__())
     except StopAsyncIteration:
         first_evt = None
     except AcpStdioError as e:

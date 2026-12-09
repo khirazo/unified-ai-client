@@ -9,6 +9,7 @@ from acpbox.mapping import (
     new_response_id,
     openai_response_input_to_acp_prompt_blocks,
 )
+from acpbox.routes.disconnect import until_disconnect
 from acpbox.schemas import (
     CreateResponseBody,
     CreateResponseRequest,
@@ -57,11 +58,11 @@ async def create_response(body: CreateResponseRequest, request: Request) -> Crea
         )
     runner = request.app.state.runner
     try:
-        text, _stop_reason, acp_updates = await runner.run_turn(
+        text, _stop_reason, acp_updates = await until_disconnect(request, runner.run_turn(
             prompt_blocks=prompt_blocks,
             model_id=body.model,
             effort=body.reasoning.effort if body.reasoning else None,
-        )
+        ))
     except AcpStdioError as e:
         raise HTTPException(
             status_code=400 if e.code in ("invalid_model", "invalid_effort") else 503,

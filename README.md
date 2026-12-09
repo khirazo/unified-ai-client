@@ -24,6 +24,8 @@ An opt-in experimental client-tool bridge supports Chat function calls with limi
 
 See [docs/spec.md](docs/spec.md) and [upstream specification references](docs/upstream-specifications.md) for details.
 
+If a Chat or Responses client disconnects, the gateway cancels its pending work; an interrupted active turn triggers agent process recovery. Cancellation cannot undo actions the agent has already performed.
+
 ```mermaid
 sequenceDiagram
     participant Client

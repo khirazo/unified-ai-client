@@ -31,6 +31,8 @@ In `pipe` mode, agent stderr is drained and discarded without forwarding its con
 
 When a turn is cancelled, times out, or a response stream closes before completion, the gateway sends `session/cancel` when a session is known and stops the affected process. The next request starts a fresh process. A timeout is reported as an ACP gateway error; once an SSE response has started, its HTTP status cannot be changed.
 
+Chat and Responses also cancel pending work on an HTTP disconnect before response headers are sent. If the request is still waiting for the worker lock, the current turn and its process are left alone. Cancellation is best effort and cannot roll back agent actions already performed.
+
 Agent permission requests received while initializing or setting session options use the same configured permission policy as requests during a prompt. Other agent requests during these operations receive a JSON-RPC method-not-found response.
 
 Agent requests and gateway requests have independent JSON-RPC ID namespaces. During prompts as well as setup, an incoming message with a method and ID is handled as an agent request even if its ID matches the outstanding gateway request.

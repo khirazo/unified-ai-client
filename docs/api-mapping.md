@@ -2,6 +2,8 @@
 
 How each OpenAI-compatible endpoint is implemented using ACP over stdio.
 
+Chat and Responses monitor client disconnects before returning a response. A disconnected request waiting for the worker's ACP lock is cancelled without interrupting the active turn. If its ACP turn has started, the gateway attempts cancellation and restarts the affected agent process before the next turn. Ordinary Chat SSE also monitors disconnects after streaming starts. Cancellation cannot undo agent actions that have already occurred.
+
 Client-defined Chat tools are rejected by default. With `gateway.client_tools: true`, an experimental, prompt-mediated bridge returns at most one validated call for the HTTP client to execute, in JSON or SSE. Tool results must be sent back in the following request history. Only a limited JSON Schema subset and `auto` or `none` tool selection are supported; unsupported definitions and parallel calls are rejected. Responses tools remain unsupported. Model compliance, injection resistance, and compatibility with any specific agent or client are not guaranteed. Tool-enabled turns buffer the complete agent response before sending SSE and reject invalid or oversized output; generation is not displayed incrementally. When requested, the usage event reports zero placeholder counts, not measured tokens. The ACP agent's own tools and permission policy remain independent.
 
 The supported schema keywords include the numeric bounds `minimum`, `maximum`, and `exclusiveMinimum`, which are enforced on generated arguments. Unsupported constraints are rejected.

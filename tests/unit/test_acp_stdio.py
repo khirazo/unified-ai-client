@@ -206,6 +206,9 @@ for line in sys.stdin:
         write({"jsonrpc": "2.0", "id": message["id"], "result": result})
     elif method == "session/prompt":
         session_id = message["params"]["sessionId"]
+        if scenario == "delayed_prompt":
+            time.sleep(10)
+            continue
         if scenario == "client_tools":
             text = ('<tool_call>{"name":"read","arguments":{"path":"probe.txt"}}</tool_call>'
                     if session_number == 1 else 'File read.')
