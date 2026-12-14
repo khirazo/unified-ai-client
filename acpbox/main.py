@@ -9,11 +9,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 from acpbox.acp_stdio import AcpRunner, AcpRunnerPool, AcpStdioError
-from acpbox.agents import create_adapter
 from acpbox.config import Config
 from acpbox.errors import register_openai_validation_handler
 from acpbox.routes import agent_config, chat, models, responses
@@ -140,7 +140,6 @@ def create_app(config_path: str | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.config = config
-    app.state.agent_adapter = create_adapter(config.acp.command, config.acp.workspace)
 
     @app.exception_handler(HTTPException)
     async def openai_style_http_exception(request: Request, exc: HTTPException):

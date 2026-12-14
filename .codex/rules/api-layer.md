@@ -19,15 +19,12 @@ Covers `acpbox/routes/`, `acpbox/schemas.py`, `acpbox/errors.py`, and the app fa
 | `GET /v1/responses/{response_id}` | `routes/responses.py` | 501, responses are not stored |
 | `DELETE /v1/responses/{response_id}` | `routes/responses.py` | Remove from `session_store`; 404 if unknown |
 | `DELETE /v1/sessions/{chat_id}` | `routes/responses.py` | Extension: remove every response of a session; 404 if unknown |
-| `GET /v1/agent` | `routes/agent_config.py` | Adapter info (`agent_type`, `config_path`, `writable`, `known_permissions`, `allowed_values`) |
-| `GET /v1/agent/permissions` | `routes/agent_config.py` | Flat permissions read from the native config file |
-| `PUT /v1/agent/permissions` | `routes/agent_config.py` | Replace: preset first, explicit `permissions` merged on top |
-| `PATCH /v1/agent/permissions` | `routes/agent_config.py` | Merge into the current permissions |
+| `GET /v1/agent/capabilities` | `routes/agent_config.py` | Discover ACP session options |
 
 ## Handler Rules
 
-1. **Thin handlers.** Validate with Pydantic, convert with `mapping`, call `request.app.state.runner` or `request.app.state.agent_adapter`, convert errors, return a schema object. No JSON-RPC, subprocess, or native file-format logic here.
-2. **Validate before side effects.** Reject invalid input (400 / 422) before calling the runner or writing any config file, so a rejected request leaves no partial state behind.
+1. **Thin handlers.** Validate with Pydantic, convert with `mapping`, call `request.app.state.runner`, convert errors, return a schema object. No JSON-RPC, subprocess, or native file-format logic here.
+2. **Validate before side effects.** Reject invalid input (400 / 422) before calling the runner, so a rejected request leaves no partial state behind.
 3. **Schemas.** Public request/response models live in `acpbox/schemas.py`; set `response_model` on non-streaming routes. OpenAI extensions (`acp`, `chat_id`) are optional fields defaulting to `None`, so standard OpenAI clients ignore them.
 4. **Runner access** only through its public async methods (`get_agent_models`, `run_turn`, `run_turn_stream`). Never reach into private attributes.
 5. **Documentation.** Every handler has a docstring describing its behavior; FastAPI exposes it in the OpenAPI schema.
@@ -39,11 +36,8 @@ Every error body has the OpenAI shape `{"error": {"code": ..., "message": ..., "
 | Status | `code` | When |
 |---|---|---|
 | 400 | `invalid_input` | `messages` / `input` produce no prompt blocks |
-| 403 | `config_not_writable` | Agent config file or its directory is read-only |
 | 404 | `not_found` | Unknown model, response id, or session |
-| 422 | `empty_request`, `invalid_preset`, `invalid_permission_value` | Invalid permission requests (FastAPI body validation also returns 422) |
-| 500 | `config_read_error`, `config_write_error` | Adapter I/O failures |
-| 501 | `agent_not_supported`, `server_error` | No adapter for the ACP command; endpoint not implemented |
+| 501 | `server_error` | Endpoint not implemented |
 | 503 | `server_error` | Any `AcpStdioError`: agent not running, EOF, timeout, JSON-RPC error |
 
 ## Streaming (SSE)

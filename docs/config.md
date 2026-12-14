@@ -46,7 +46,7 @@ gateway:
 
 `router_model` is valid only when the agent does not advertise a model configuration option. ACPBox rejects a configured router model when an agent model selector is present, rather than hiding a selectable model behind an alias. Use `acp.env` for an agent-specific model pin and verify the resulting capability list before sending a request; see the [validation runbook](validation.md#model-selection).
 
-**Agent config:** The gateway detects the agent type from `acp.command` and manages its native config file for runtime permission changes via `/v1/agent/*` endpoints. The config file location depends on the agent type and `acp.workspace`. See [api-mapping.md](api-mapping.md) for details.
+**Agent config:** Manage agent-native configuration separately using the agent's own documentation. The gateway does not edit it.
 
 `acp.stderr: pipe` drains and discards agent stderr, including long lines. This changes earlier behavior that forwarded the contents; `stderr_pipe_split` is retained for compatibility but has no effect. `inherit` forwards raw stderr and can expose sensitive data to logs.
 

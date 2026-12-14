@@ -19,30 +19,27 @@ ACPBox is an OpenAI-compatible HTTP gateway (FastAPI served by uvicorn) in front
 
 ## Layers
 
-Build bottom-up. A module may import only from lower layers (and, inside `acpbox/agents/`, from `base.py`).
+Build bottom-up. A module may import only from lower layers.
 
 | Layer | Modules | May import from `acpbox` |
 |---|---|---|
-| L0 Foundation | `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py`, `agents/base.py` | nothing |
-| L1 Translation and adapters | `errors.py`, `mapping.py`, `agents/opencode.py`, `agents/claude.py`, `agents/codex.py`, `agents/cursor.py` | L0 |
-| L2 Registry | `agents/__init__.py` (`AGENT_COMMAND_MAP`, `create_adapter`, `detect_agent_type`) | L0, L1 |
-| L3 HTTP routes | `routes/models.py`, `routes/chat.py`, `routes/responses.py`, `routes/agent_config.py` | L0-L2 |
+| L0 Foundation | `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py` | nothing |
+| L1 Translation | `errors.py`, `mapping.py` | L0 |
+| L3 HTTP routes | `routes/models.py`, `routes/chat.py`, `routes/responses.py`, `routes/agent_config.py` | L0-L1 |
 | L4 Composition | `main.py` (`create_app`, `lifespan`, exception handler, `run`), `cli.py` | L0-L3 |
 
 What each layer may know about the outside world:
 - `acp_stdio.py` - stdlib asyncio subprocess streams plus `acp.schema` models. No OpenAI shapes, no FastAPI, no HTTP. `_windows_job_child.py` is a stdlib-only launcher that joins the runner's Windows job before spawning the agent.
 - `mapping.py` - pure OpenAI <-> ACP conversion using `acp` SDK helpers (`acp.text_block`) and `schemas.py`. No I/O, no runner calls.
-- `agents/*` - JSON file I/O inside the workspace only. No FastAPI.
 - `config.py` - YAML file plus environment. No other project module.
 - FastAPI request/response machinery appears only in `routes/` and `main.py`; `errors.py` uses nothing but `fastapi.status` constants.
 
 ## Boundaries
 
-- Routes are thin: validate with Pydantic, build prompt blocks with `mapping`, call `request.app.state.runner` or `request.app.state.agent_adapter`, turn `AcpStdioError` / adapter errors into OpenAI-style HTTP errors, and return schema objects. No JSON-RPC in routes.
+- Routes are thin: validate with Pydantic, build prompt blocks with `mapping`, call `request.app.state.runner`, turn `AcpStdioError` into OpenAI-style HTTP errors, and return schema objects. No JSON-RPC in routes.
 - Routes never import each other or `acpbox.main`.
 - `acp_stdio.py` never imports `mapping`, `schemas`, `errors`, or `routes`. Protocol details (ids, framing, timeouts, replies to agent requests) stay inside it.
-- Agent-specific behavior goes into an `AgentConfigAdapter` subclass plus an `AGENT_COMMAND_MAP` entry, never into routes.
-- `main.py` is the only place that wires config, runner, adapter, and routers together. `cli.py` imports `acpbox.main` lazily inside `main()`.
+- `main.py` is the only place that wires config, runner, and routers together. `cli.py` imports `acpbox.main` lazily inside `main()`.
 - No circular imports.
 
 ## Design Principles

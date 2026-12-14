@@ -18,7 +18,7 @@ alwaysApply: true
 - Target Python >= 3.11 (CI runs 3.11). Do not use syntax or stdlib APIs introduced later.
 - Type hints on all functions and methods, in the modern form used across the codebase: `str | None`, `list[str]`, `dict[str, Any]`. Do not introduce `Optional`, `List`, `Dict`, or `from __future__ import annotations`.
 - Pydantic v2 API only: `BaseModel`, `Field(default=..., description=...)`, `model_dump()`, `model_validate()`. Public request/response models live in `acpbox/schemas.py`; models private to one router may stay in that router (as in `routes/agent_config.py`).
-- Imports at the top of the module, grouped stdlib / third-party / local with blank lines between groups. Use absolute `from acpbox.x import y` across packages; relative `from .base import ...` only inside `acpbox/agents/`.
+- Imports at the top of the module, grouped stdlib / third-party / local with blank lines between groups. Use absolute `from acpbox.x import y` across packages.
 - Keep lines at or below 120 characters.
 - No linter or formatter is configured. Match the surrounding code and never reformat lines you did not change.
 
@@ -35,11 +35,10 @@ alwaysApply: true
 - The gateway is asyncio-based. Request handlers must not block on subprocess or network calls; the agent is driven through `asyncio.create_subprocess_exec` streams.
 - Every await on the agent's stdout has a timeout.
 - Small synchronous JSON file I/O for agent config files is acceptable.
-- Write JSON config files with `json.dump(config, f, indent=2, ensure_ascii=False)` followed by a newline, as the adapters do.
 
 ## Errors
 
-- Raise specific exceptions: `AcpStdioError` for ACP transport and protocol failures, `ValueError` for invalid adapter input such as an unknown preset.
+- Raise specific exceptions: `AcpStdioError` for ACP transport and protocol failures, `ValueError` for invalid values.
 - Convert to HTTP only in routes: `HTTPException(status_code, detail=openai_error_body(message, code))` or `detail={"code": ..., "message": ...}`; the handler in `create_app` wraps it into `{"error": {...}}`.
 - Never swallow exceptions silently. Log with context, then re-raise or convert.
 

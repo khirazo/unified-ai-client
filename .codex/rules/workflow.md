@@ -26,7 +26,7 @@ Do not skip or reorder steps: failing test -> confirm red -> implement -> green 
 1. **Describe the behavior as a test** at the lowest layer that owns it (layers in `.codex/rules/architecture.md`):
    - OpenAI <-> ACP translation, `acp.steps` summaries -> `tests/unit/test_mapping.py`;
    - config parsing and env overrides -> `tests/unit/test_config.py`;
-   - agent detection, adapters, `/v1/agent/*` -> `tests/test_agent_config.py`;
+   - ACP capability discovery and removed configuration endpoints -> route tests;
    - HTTP contract of models/chat/responses/sessions -> `tests/test_<route>.py` with the `client` fixture;
    - stdio transport (`AcpRunner`) -> a test module that drives a fake ACP agent subprocess (see `.codex/rules/testing.md`).
    Assert observable outcomes: HTTP status, JSON body, SSE chunk sequence, files written to the workspace, JSON-RPC messages sent to the agent.
@@ -56,7 +56,7 @@ User-facing documentation is `README.md` plus `docs/`. Keep it truthful in the s
 | Endpoint, request/response field, status code, SSE format | `docs/api-mapping.md`, API table in `docs/spec.md`, README "How it works" |
 | ACP call sequence, runner lifecycle, permission replies | `docs/acp-lifecycle.md`, `docs/spec.md` |
 | Config field or env var | `acpbox/config.py`, `config.example.yaml`, `.env.example`, `docs/config.md` |
-| Supported agent or agent setup | `acpbox/agents/`, `docs/deployment.md`, README agent tables |
+| Supported agent or agent setup | `docs/deployment.md`, README agent tables |
 
 `docs/upstream-specifications.md` records canonical upstream specification URLs and fixed references. Do not add upstream checkouts or Gitlinks to this repository.
 

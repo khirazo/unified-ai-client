@@ -1,12 +1,12 @@
 ---
-description: Rules for the ACP stdio transport, OpenAI-ACP mapping, agent config adapters, configuration, session store, and deployment files
-globs: acpbox/acp_stdio.py, acpbox/_windows_job_child.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, acpbox/agents/**/*.py, config.example.yaml, .env.example, llm-via-acp.ps1, llm-via-acp.sh
+description: Rules for the ACP stdio transport, OpenAI-ACP mapping, configuration, session store, and deployment files
+globs: acpbox/acp_stdio.py, acpbox/_windows_job_child.py, acpbox/mapping.py, acpbox/config.py, acpbox/session_store.py, config.example.yaml, .env.example, llm-via-acp.ps1, llm-via-acp.sh
 alwaysApply: false
 ---
 
 # Core Modules Rules
 
-Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, configuration, the in-memory session store, and the files that expose them to operators.
+Covers the ACP transport, OpenAI <-> ACP translation, configuration, the in-memory session store, and the files that expose them to operators.
 
 ## `acp_stdio.py` - ACP transport (`AcpRunner`)
 
@@ -30,18 +30,6 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 - Tool titles go through `sanitize_acp_tool_title`, which strips gpt-oss Harmony `<|channel|>...` suffixes.
 - `openai_messages_to_acp_input`, `openai_response_input_to_acp_input`, and `acp_run_output_to_*` are legacy helpers from the ACP-over-HTTP era, used only by tests. Do not build new features on them.
 
-## `agents/` - agent config adapters
-
-- `AgentConfigAdapter` in `base.py` is the contract: `config_path`, `read_config`, `write_config`, `get_permissions`, `set_permissions`, `update_permissions`, `known_permissions`, `allowed_values`, `apply_preset`, `is_writable`.
-- The API speaks a flat `{permission: value}` map; each adapter translates to its native file:
-  - OpenCode - `{workspace}/opencode.json`, `"permission"` flat map, values `allow`, `deny`, `ask`;
-  - Claude - `{workspace}/.claude/settings.json`, `"permissions": {"allow": [...], "deny": [...]}` with sorted lists, pattern keys such as `Bash(git *)` kept verbatim;
-  - Codex - `{workspace}/codex.json`, `"permission"` flat map plus `approval_mode` set by the `suggest`, `auto-edit`, `full-auto` presets;
-  - Cursor - `{workspace}/.cursor/settings.json`, `"permission"` flat map.
-- Writes preserve every non-permission key of the native file (model, provider, mcp, and so on).
-- `set_permissions` replaces, `update_permissions` merges; both return the complete resulting state.
-- The agent type comes from the basename of `acp.command[0]` looked up in `AGENT_COMMAND_MAP`. Unknown binaries get no adapter and the API answers 501.
-
 ## `config.py` - configuration
 
 - `Config.load(path)` reads optional YAML (path argument, else `ACPBOX_CONFIG_PATH`, else legacy `CONFIG_PATH`), then applies environment overrides. Environment wins over YAML.
@@ -56,7 +44,7 @@ Covers the ACP transport, OpenAI <-> ACP translation, agent config adapters, con
 ## Deployment Surface
 
 - Host launchers prefer locked uv, then the checkout-local virtual environment, then a prepared Python environment. Agent installation and authentication are managed separately by the operator.
-- Adding or renaming an agent means matching changes in `acpbox/agents/__init__.py`, README tables, and `docs/deployment.md`.
+- Changes to agent support require matching updates to README tables and `docs/deployment.md`.
 - Publishing is manual and separately approved. The version comes from git tags via `setuptools-scm`; never hardcode it in `pyproject.toml`.
 
 ## References

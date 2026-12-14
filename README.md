@@ -19,8 +19,7 @@ An opt-in experimental client-tool bridge supports Chat function calls with limi
    - `GET /v1/models` – Discovers model selection options from a new agent session, or exposes an explicitly configured router model ID.
    - `POST /v1/chat/completions` – `model` selects an advertised LLM model or configured router ID; `reasoning_effort` selects an advertised effort. Agent mode is configured separately. Text-only input; supports JSON and SSE responses.
    - `POST /v1/responses` – Same; text-only input, non-streaming; optional `chat_id` for client-side continuity; **`acp.steps`** when present, like chat.
-   - `GET /v1/agent` – Returns info about the current agent (type, config path, known permissions, writable status).
-   - `GET/PUT/PATCH /v1/agent/permissions` – Read and manage agent permissions at runtime. Changes are written to the agent's native config file and apply to all future requests. See [docs/api-mapping.md](docs/api-mapping.md).
+   - `GET /v1/agent/capabilities` – Discovers the agent's mode, model, and effort options.
 
 See [docs/spec.md](docs/spec.md) and [upstream specification references](docs/upstream-specifications.md) for details.
 
@@ -95,7 +94,7 @@ Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows a
 
 ## Agent permissions management
 
-ACP permission requests are denied by default. This changes the previous automatic approval behavior for existing deployments: set `acp.permission_policy: allow_once` or `ACPBOX_ACP_PERMISSION_POLICY=allow_once` only when automatic one-time approval is intended. This policy applies to all agents and is separate from `/v1/agent/*` native configuration. Interactive approval is not supported. ACPBox never adds `--auto-approve`; configuring that agent flag is unsafe for general gateway use and can bypass permission prompts.
+ACP permission requests are denied by default. Set `acp.permission_policy: allow_once` or `ACPBOX_ACP_PERMISSION_POLICY=allow_once` only when automatic one-time approval is intended. This policy applies to all agents; native agent configuration is managed separately by the operator. Interactive approval is not supported. ACPBox never adds `--auto-approve`; configuring that agent flag is unsafe for general gateway use and can bypass permission prompts.
 
 Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
@@ -107,32 +106,12 @@ By default each worker discovers and logs ACP mode, model and effort option IDs 
 
 If the agent reports the ACP authentication-required error, complete authentication using that agent's provisioning procedure. The gateway reports `acp_auth_required` during requests; if initialization fails, check the gateway startup logs. Agent error text and data are not exposed to clients.
 
-The gateway detects the agent type from `acp.command` and exposes endpoints to manage its permissions at runtime. Supported agents:
-
-| Agent | Command | Config file | Permission format |
-|-------|---------|-------------|-------------------|
-| OpenCode | `opencode acp` | `{workspace}/opencode.json` | `"permission": {"read": "allow", ...}` |
-| Claude | `claude-agent-acp` | `{workspace}/.claude/settings.json` | `"permissions": {"allow": [...], "deny": [...]}` |
-| Codex | `codex-acp` | `{workspace}/codex.json` | `"permission": {...}` + `approval_mode` |
-| Cursor | `agent acp` | `{workspace}/.cursor/settings.json` | `"permission": {...}` |
-
-Permissions are written to the agent's native config file on disk. Since each request creates a new ACP session (`session/new`), the agent picks up updated permissions on the next request.
-
-**Presets** let you flip permissions in bulk: `allow_all` (full access), `deny_all` (lock everything down), `ask_all` (OpenCode only). Combine a preset with explicit overrides to allow only specific tools:
-
-```bash
-curl -X PUT http://localhost:8080/v1/agent/permissions \
-  -H 'Content-Type: application/json' \
-  -d '{"preset": "deny_all", "permissions": {"atlassian_*": "allow"}}'
-```
-
-The `writable` field in responses indicates whether the config file can be written to. If it is read-only, write endpoints return 403.
-
-See [docs/api-mapping.md](docs/api-mapping.md) for full endpoint reference.
+Native agent configuration is managed separately by the operator; the gateway does not modify it.
+The former `/v1/agent` and `/v1/agent/permissions` configuration endpoints have been removed; existing agent configuration files are left untouched.
 
 ## Tests
 
-Tests use a mock ACP over stdio (fake subprocess that responds with JSON-RPC). Route tests: `tests/test_models.py`, `tests/test_chat.py`, `tests/test_responses.py`, `tests/test_sessions.py`. Agent config tests: `tests/test_agent_config.py` (adapters, detection, API, writability). Unit tests for mapping, errors, session_store, config, and stdio client in `tests/unit/`. Fixtures in `tests/conftest.py`.
+Tests use a mock ACP over stdio (fake subprocess that responds with JSON-RPC). Route tests: `tests/test_models.py`, `tests/test_chat.py`, `tests/test_responses.py`, `tests/test_sessions.py`. Unit tests for mapping, errors, session_store, config, and stdio client in `tests/unit/`. Fixtures in `tests/conftest.py`.
 
 From repo root:
 

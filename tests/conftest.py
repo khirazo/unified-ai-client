@@ -5,12 +5,13 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
 
 from acpbox.config import Config
 from acpbox.errors import register_openai_validation_handler
-from acpbox.routes import chat, models, responses
+from acpbox.routes import agent_config, chat, models, responses
 
 # Reduce noise in tests
 logging.getLogger("acpbox").setLevel(logging.WARNING)
@@ -74,6 +75,7 @@ def app() -> FastAPI:
     app_instance.include_router(chat.router)
     app_instance.include_router(responses.router_responses)
     app_instance.include_router(responses.router_sessions)
+    app_instance.include_router(agent_config.router)
 
     return app_instance
 

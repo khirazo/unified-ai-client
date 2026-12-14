@@ -1,15 +1,14 @@
 # LLM via ACP - Agent Brief
 
-LLM via ACP is an independent, unofficial OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client Protocol (ACP) agents, derived from ACPBox. It preserves the `acpbox` Python distribution, CLI, module/API names, and `ACPBOX_*` environment variables for compatibility. Each uvicorn worker starts a configurable pool of ACP agent subprocesses (OpenCode `opencode acp`, Cursor `agent acp`, Claude `claude-agent-acp`, Codex `codex-acp`) and talks newline-delimited JSON-RPC 2.0 over stdio. Clients call `/v1/models`, `/v1/chat/completions` (JSON or SSE), and `/v1/responses`; `/v1/agent/*` manages agent permissions by editing the agent's native config file inside the workspace.
+LLM via ACP is an independent, unofficial OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client Protocol (ACP) agents, derived from ACPBox. It preserves the `acpbox` Python distribution, CLI, module/API names, and `ACPBOX_*` environment variables for compatibility. Each uvicorn worker starts a configurable pool of ACP agent subprocesses (OpenCode `opencode acp`, Cursor `agent acp`, Claude `claude-agent-acp`, Codex `codex-acp`) and talks newline-delimited JSON-RPC 2.0 over stdio. Clients call `/v1/models`, `/v1/chat/completions` (JSON or SSE), and `/v1/responses`; `/v1/agent/capabilities` discovers ACP session options.
 
 If `AGENTS.local.md` exists, read it for environment-specific instructions. It is local and gitignored.
 
 ## Repository Map
 
 - `acpbox/` - the package:
-  - `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py`, `agents/base.py` - foundation layer, no project imports;
-  - `errors.py`, `mapping.py`, `agents/<agent>.py` - translation and agent config adapters;
-  - `agents/__init__.py` - agent registry and detection by command basename;
+  - `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py` - foundation layer, no project imports;
+  - `errors.py`, `mapping.py` - translation and error handling;
   - `routes/` - thin FastAPI routers (models, chat, responses and sessions, agent_config);
   - `main.py`, `cli.py` - app factory, lifespan with the per-worker ACP pool, uvicorn entrypoint.
 - `tests/` - `conftest.py` (`MockRunner`, `app`, `client`), route tests `test_*.py`, pure unit tests in `tests/unit/`.
@@ -42,7 +41,7 @@ Run `ruff check .` for linting. No `pre-commit` is configured yet.
 ## Non-Negotiables
 
 - **BDD/TDD.** New behavior and bug fixes start with a failing test that describes the observable outcome; the full suite is green before work is reported.
-- **Layered cake.** Implement bottom-up: foundation, then translation and adapters, then registry, then routes, then composition. Routes stay thin; ACP protocol details stay in `acp_stdio.py`.
+- **Layered cake.** Implement bottom-up: foundation, then translation, then routes, then composition. Routes stay thin; ACP protocol details stay in `acp_stdio.py`.
 - **Contract.** OpenAI-shaped responses are a public API; errors are always `{"error": {"code", "message", ...}}`.
 - **No real agents in tests.** Use `MockRunner`, `monkeypatch`, `tmp_path`, or a fake stdio agent script. No network, no API keys.
 - **Docs in the same change.** Behavior, config, or agent support changes update `docs/`, README, and operator samples together.
@@ -62,7 +61,7 @@ Run `ruff check .` for linting. No `pre-commit` is configured yet.
 | Code style (typing, async, errors, language) | `.codex/rules/code-style.md` | always |
 | Implementation order (layer by layer) | `.codex/rules/implementation-order.md` | `acpbox/**/*.py` |
 | API layer (routes, error codes, SSE) | `.codex/rules/api-layer.md` | `acpbox/routes/**/*.py`, `acpbox/main.py`, `acpbox/schemas.py`, `acpbox/errors.py` |
-| Core modules (transport, Windows job launcher, mapping, adapters, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/_windows_job_child.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `acpbox/agents/**/*.py`, `config.example.yaml`, `.env.example`, host launchers |
+| Core modules (transport, Windows job launcher, mapping, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/_windows_job_child.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `config.example.yaml`, `.env.example`, host launchers |
 
 ## Codex
 

@@ -27,7 +27,7 @@ There is no `pytest.ini` and no `[tool.pytest.ini_options]`; pytest runs with de
 |---|---|---|
 | `tests/unit/test_<module>.py` | Pure modules: `config`, `errors`, `mapping`, `session_store` | none |
 | `tests/test_models.py`, `tests/test_chat.py`, `tests/test_responses.py`, `tests/test_sessions.py` | OpenAI-compatible HTTP contract | `app` / `client` fixtures from `tests/conftest.py` with `MockRunner` |
-| `tests/test_agent_config.py` | Agent detection, adapters (unit), `/v1/agent/*` API | local `_make_app(adapter)` over a `tmp_path` workspace |
+| `tests/test_removed_agent_permissions.py` | Retired configuration endpoints | `create_app` without a live ACP agent |
 
 New unit tests go to `tests/unit/test_<module>.py`, new route tests to `tests/test_<route>.py`.
 
@@ -45,7 +45,6 @@ New unit tests go to `tests/unit/test_<module>.py`, new route tests to `tests/te
 - Change runner behavior per test with `monkeypatch.setattr(client.app.state.runner, "run_turn", fake)`. Fakes are `async def`; stream fakes are async generators yielding `("text", str)`, `("session", {"sessionId": ..., "update": {...}})`, and finally `("done", stop_reason)`.
 - `MockRunner` mirrors the public interface of `AcpRunner` (`get_agent_models`, `run_turn`, `run_turn_stream`). Update it in the same change as that interface.
 - The `app` fixture duplicates router registration and the OpenAI-style exception handler from `acpbox/main.py`. When adding a router or changing the error body, update both.
-- Agent adapter tests use `tmp_path` as the workspace. Read-only scenarios use `chmod` and restore permissions in `finally`; they cannot pass when tests run as root.
 
 ## Testing the stdio Transport
 

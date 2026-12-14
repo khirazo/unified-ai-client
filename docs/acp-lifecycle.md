@@ -51,7 +51,7 @@ The pinned SDK defines JSON-RPC error code `-32000` as authentication required. 
 
 ## Agent permissions
 
-The gateway manages the agent's permissions through its native config file (e.g. `opencode.json` for OpenCode, `.claude/settings.json` for Claude). Changes made via `PUT/PATCH /v1/agent/permissions` are written to disk. Since each request creates a fresh ACP session (`session/new`), the agent re-reads its config and applies the updated permissions. This means permission changes take effect on the very next request without restarting the ACP process.
+ACP permission requests are handled by the configured `acp.permission_policy`. Native agent configuration is managed separately by the operator; the gateway does not edit it.
 
 ## GET /v1/models
 
