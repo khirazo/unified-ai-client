@@ -4,6 +4,15 @@ import pytest
 
 from acpbox.tool_bridge import build_tool_prompt, parse_tool_call, validate_tool_definitions
 
+
+def test_client_file_tool_prompt_distinguishes_agent_and_client_workspaces():
+    """Client file tools are guided by the client's workspace, not the agent's."""
+    tools = [{"type": "function", "function": {"name": "read_files", "parameters": {"type": "object", "properties": {}}}}]
+    instruction = build_tool_prompt([{"role": "user", "content": "Read a file"}], tools).split("\n", 1)[0]
+    assert "client's workspace" in instruction
+    assert "agent's workspace" in instruction
+    assert "do not guess" in instruction
+
 SCHEMAS = {"read": {"type": "object", "properties": {"path": {"type": "string"}},
                     "required": ["path"], "additionalProperties": False}}
 

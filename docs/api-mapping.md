@@ -14,6 +14,8 @@ Startup option discovery is separate from request validation and is best effort.
 
 Chat and Responses prompts include a common instruction asking the agent not to use its own tools or execution environment, to use available client-provided tools when needed, and not to invent tool results. For Chat client tools, `tool_choice: none` still removes client tools from the prompt and `auto` does not require a call. Responses does not support client-defined tools. This is an advisory prompt, not a security boundary or a guarantee that agent-native tools will not run; it can affect ordinary answers and interact with client and agent instructions. Agent-specific controls and independent isolation remain necessary where tool use must be restricted.
 
+When Chat client tools are available, the prompt also asks the agent to use the client's workspace and instructions for client file-tool paths, not to assume its own ACP workspace is the client's, and to ask when the location is unclear. The gateway does not independently know or validate the client's workspace; this instruction does not enforce path selection. Clients must validate and approve tool arguments. The instruction may lead an agent to ask for clarification or change tool selection.
+
 ## Models (OpenAI) <- agent modes
 
 The list of models comes from the ACP session's model configuration option, or an explicitly configured logical router model ID. Modes are separate from LLM models.
