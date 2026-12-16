@@ -126,8 +126,9 @@ def test_client_tool_policy_reaches_agent_without_changing_selection(client, mon
     {"messages": [{"role": "tool", "tool_call_id": "call_a", "content": "done"}]},
     {"messages": [{"role": "assistant", "tool_calls": []}]},
 ])
-def test_tool_inputs_remain_rejected_before_bridge_is_connected(client, monkeypatch, payload):
-    """Reserved tool input must never reach the ACP runner yet."""
+def test_tool_inputs_are_rejected_when_bridge_is_disabled(client, monkeypatch, payload):
+    """Disabling the bridge rejects tool inputs before reaching the runner."""
+    client.app.state.config.gateway.client_tools = False
     async def unexpected(*args, **kwargs):
         raise AssertionError("Runner must not be called")
 
@@ -138,9 +139,8 @@ def test_tool_inputs_remain_rejected_before_bridge_is_connected(client, monkeypa
     assert response.json()["error"]["code"] == "invalid_input"
 
 
-def test_enabled_non_streaming_tool_call_and_result_roundtrip(client, monkeypatch):
-    """A client can receive one call and submit its matching result."""
-    client.app.state.config.gateway.client_tools = True
+def test_default_non_streaming_tool_call_and_result_roundtrip(client, monkeypatch):
+    """By default a client can receive one call and submit its matching result."""
     prompts = []
 
     async def fake_stream(prompt_blocks, **kwargs):
@@ -430,7 +430,6 @@ def test_chat_rejects_non_text_content_parts(client, monkeypatch, part, stream):
     {"max_tokens": 4},
     {"temperature": 0.2},
     {"top_p": 0.9},
-    {"tools": []},
 ])
 def test_chat_rejects_unsupported_parameters(client, monkeypatch, parameters):
     """Unsupported chat parameters fail as OpenAI-shaped errors instead of being ignored."""

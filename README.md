@@ -8,11 +8,11 @@ OpenAI-compatible HTTP API that acts as a **gateway to the Agent Client Protocol
 
 Many tools and SDKs expect an OpenAI-style API. ACP agents (e.g. [OpenCode](https://github.com/sst/opencode) via `opencode acp`, or **Cursor Agent** via `agent acp`) speak the [Agent Client Protocol](https://agentclientprotocol.com) over stdin/stdout. This gateway provides a single HTTP entry point: one base URL and an OpenAI-shaped API.
 
-An opt-in experimental client-tool bridge supports Chat function calls with limited schemas in JSON and SSE responses. It relies on agent-generated text, so behavior and client compatibility are not guaranteed; see [API mapping](docs/api-mapping.md) before enabling it.
+An experimental client-tool bridge, enabled by default, supports Chat function calls with limited schemas in JSON and SSE responses. It relies on agent-generated text, so behavior and client compatibility are not guaranteed; see [API mapping](docs/api-mapping.md) for limitations.
 
 ## How it works
 
-1. **Config** – YAML and env define the agent command, env vars, and **workspace** (`ACPBOX_ACP_WORKSPACE`, default `./workspace`) passed as ACP `session/new` `cwd`.
+1. **Config** – YAML and env define the agent command, env vars, and **workspace** (`ACPBOX_ACP_WORKSPACE`, default `./.acp-workspace`) passed as ACP `session/new` `cwd`.
 2. **ACP process pool** – Each worker starts `acp.processes` agent subprocesses (default 1) and keeps them for the worker's lifetime. ACP uses **stdio** only (JSON-RPC, newline-delimited).
 3. **Reuse per request** – Each request borrows an available process for `session/new`, selection and `session/prompt`; separate processes can serve requests concurrently. The process is reused after the request.
 4. **Translation** – OpenAI requests are converted to ACP JSON-RPC; ACP content (e.g. `session/update` agent_message_chunk) is converted back to OpenAI chat/responses format.
@@ -98,7 +98,7 @@ ACP permission requests are denied by default. Set `acp.permission_policy: allow
 
 Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
-The gateway asks the ACP agent not to use its own tools or execution environment, and to use client-provided tools when available and needed. This is a prompt instruction, not enforcement: an agent can ignore it, and `permission_policy: deny` only affects permission requests the agent actually sends. Agent-specific modes, sandboxing and operating-system controls are separate. The experimental client-tool bridge is opt-in and supports Chat only; Responses does not support client-defined tools. Test the instruction with each agent and workload, including translation, because it can affect answers and may conflict with agent or client instructions.
+The gateway asks the ACP agent not to use its own tools or execution environment, and to use client-provided tools when available and needed. This is a prompt instruction, not enforcement: an agent can ignore it, and `permission_policy: deny` only affects permission requests the agent actually sends. Agent-specific modes, sandboxing and operating-system controls are separate. The experimental client-tool bridge is enabled by default and supports Chat only; Responses does not support client-defined tools. Set `gateway.client_tools: false` or `ACPBOX_GATEWAY_CLIENT_TOOLS=false` to disable the bridge. Test the instruction with each agent and workload, including translation, because it can affect answers and may conflict with agent or client instructions.
 
 When client tools are offered, the gateway also asks the agent to follow the client's workspace information for file paths instead of assuming its own workspace. The gateway cannot verify the client's workspace; clients must check tool arguments and approve operations.
 

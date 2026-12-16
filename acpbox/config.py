@@ -59,7 +59,7 @@ class AcpConfig(BaseModel):
         description="Extra env for ACP process. Env: ACPBOX_ACP_ENV as JSON object.",
     )
     workspace: str = Field(
-        default="./workspace",
+        default="./.acp-workspace",
         description="Directory passed as cwd to ACP session/new (resolved to absolute). Env: ACPBOX_ACP_WORKSPACE.",
     )
     stderr: AcpStderrMode = Field(
@@ -95,7 +95,7 @@ class AcpConfig(BaseModel):
 class GatewayConfig(BaseModel):
     """Gateway HTTP server settings. Overridable via ACPBOX_GATEWAY_* env."""
 
-    client_tools: bool = Field(default=False, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
+    client_tools: bool = Field(default=True, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
     reject_agent_workspace_tool_paths: bool = Field(
         default=True, description="Reject agent workspace paths in client tool calls. "
         "Env: ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS.",

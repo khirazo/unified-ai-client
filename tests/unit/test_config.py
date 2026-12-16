@@ -76,11 +76,23 @@ def test_example_config_uses_codex_acp_command(monkeypatch):
     ]
 
 
-def test_client_tools_defaults_disabled(monkeypatch):
-    """Client tool conversion is disabled unless explicitly configured."""
+def test_client_tools_defaults_enabled(monkeypatch):
+    """Client tool conversion is enabled unless explicitly disabled."""
     monkeypatch.delenv("ACPBOX_GATEWAY_CLIENT_TOOLS", raising=False)
     monkeypatch.delenv("GATEWAY_CLIENT_TOOLS", raising=False)
-    assert Config().gateway.client_tools is False
+    assert Config().gateway.client_tools is True
+
+
+def test_client_tools_can_be_disabled_in_yaml_and_environment(monkeypatch, tmp_path):
+    """Explicit settings disable client tools, with the environment taking precedence."""
+    path = tmp_path / "config.yaml"
+    path.write_text("gateway:\n  client_tools: false\n", encoding="utf-8")
+    monkeypatch.delenv("ACPBOX_GATEWAY_CLIENT_TOOLS", raising=False)
+    monkeypatch.delenv("GATEWAY_CLIENT_TOOLS", raising=False)
+    assert Config.load(path).gateway.client_tools is False
+    path.write_text("gateway:\n  client_tools: true\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "false")
+    assert Config.load(path).gateway.client_tools is False
 
 
 def test_client_tools_environment_overrides_yaml(monkeypatch, tmp_path):
@@ -92,7 +104,7 @@ def test_client_tools_environment_overrides_yaml(monkeypatch, tmp_path):
 
 
 def test_client_tools_rejects_invalid_environment(monkeypatch):
-    """A typo in the opt-in must not silently enable or disable the feature."""
+    """A typo must not silently enable or disable the feature."""
     monkeypatch.setenv("ACPBOX_GATEWAY_CLIENT_TOOLS", "maybe")
     with pytest.raises(ValidationError):
         Config.load()
@@ -182,7 +194,7 @@ def test_config_load_defaults(monkeypatch):
     assert config.gateway.workers == 1
     assert config.gateway.threads == 1
     assert config.acp.command
-    assert config.acp.workspace == "./workspace"
+    assert config.acp.workspace == "./.acp-workspace"
     assert config.acp.stderr == "inherit"
     assert config.acp.stderr_pipe_split is False
 

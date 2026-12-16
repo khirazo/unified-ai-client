@@ -22,7 +22,7 @@ For each `POST /v1/chat/completions` or `POST /v1/responses` in that worker:
 
 1. **Lease** – A request waits for an available runner and holds it until its response or stream is finished. Each runner also uses an asyncio lock because its stdio is a single stream.
 2. **Initialize** – If not yet done, send JSON-RPC `initialize`; wait for result.
-3. **Session** – Send `session/new` with `cwd` set to the configured **workspace** (`acp.workspace` / **`ACPBOX_ACP_WORKSPACE`**, default `./workspace`) and empty `mcpServers`; receive `sessionId`.
+3. **Session** – Send `session/new` with `cwd` set to the configured **workspace** (`acp.workspace` / **`ACPBOX_ACP_WORKSPACE`**, default `./.acp-workspace`) and empty `mcpServers`; receive `sessionId`.
 4. **Selection** – Apply the configured ACP mode and validate the request model and effort against that session.
 5. **Prompt** – Send `session/prompt` with `sessionId` and prompt content blocks (from OpenAI messages). Read messages from stdout until the `session/prompt` response:
    - On `session/update` with `agent_message_chunk`: append text to the aggregated reply.

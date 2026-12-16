@@ -8,7 +8,7 @@ acp:
     - -y
     - "@agentclientprotocol/codex-acp@2.5.0"
   env: {}
-  workspace: "./workspace"
+  workspace: "./.acp-workspace"
   # Independent ACP processes per worker (1-8). Increase only after evaluating agent concurrency.
   processes: 1
   permission_policy: deny
@@ -38,8 +38,8 @@ acp:
   # env: {}
 
 gateway:
-  # Experimental client tool bridge; see docs/api-mapping.md.
-  client_tools: false
+  # Client tool bridge; see docs/api-mapping.md.
+  client_tools: true
   # May reject legitimate shared or remote client paths; set false after reviewing the trade-off.
   reject_agent_workspace_tool_paths: true
   host: "127.0.0.1"

@@ -14,7 +14,7 @@ If `AGENTS.local.md` exists, read it for environment-specific instructions. It i
 - `tests/` - `conftest.py` (`MockRunner`, `app`, `client`), route tests `test_*.py`, pure unit tests in `tests/unit/`.
 - `docs/` - `spec.md`, `api-mapping.md`, `acp-lifecycle.md`, `config.md`, `deployment.md`, and `upstream-specifications.md`. Consult the latter for canonical upstream specification URLs and fixed references; do not vendor upstream checkouts into this repository.
 - Operator files - `config.example.yaml`, `.env.example`, `llm-via-acp.ps1`, `llm-via-acp.sh`.
-- `workspace/` - default ACP `cwd` for local runs; its contents are gitignored.
+- `.acp-workspace/` - default ACP `cwd` for local runs; its contents are gitignored.
 
 ## Commands
 
