@@ -12,6 +12,29 @@ from tests.unit.test_acp_pool import FakeRunner
 from tests.unit.test_acp_stdio import _make_runner, _read_trace
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_workspace_path_guard_rejects_tool_call_before_response(client, monkeypatch, tmp_path, stream):
+    """The opt-in guard rejects agent workspace paths for JSON and SSE."""
+    config = client.app.state.config
+    config.gateway.client_tools = True
+    config.gateway.reject_agent_workspace_tool_paths = True
+    config.acp.workspace = str(tmp_path)
+
+    async def fake_stream(**kwargs):
+        call = {"name": "read", "arguments": {"path": str(tmp_path / "secret")}}
+        yield "text", f"<tool_call>{json.dumps(call)}</tool_call>"
+        yield "done", "end_turn"
+
+    monkeypatch.setattr(client.app.state.runner, "run_turn_stream", fake_stream)
+    tool = {"type": "function", "function": {"name": "read", "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
+    response = client.post("/v1/chat/completions", json={"model": "router", "stream": stream,
+        "messages": [{"role": "user", "content": "Read"}], "tools": [tool]})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "tool_bridge_agent_workspace_path"
+    assert str(tmp_path) not in response.text
+
+
 @pytest.mark.asyncio
 async def test_chat_stream_can_complete_while_another_chat_is_running(app):
     """A second ACP process lets a streaming request finish during a long turn."""
@@ -60,6 +83,7 @@ async def test_common_tool_policy_is_sent_to_fake_acp_agent(app, tmp_path, endpo
         prompt = next(m for m in _read_trace(trace) if m.get("method") == "session/prompt")
         text = prompt["params"]["prompt"][0]["text"]
         assert "Do not use your own tools" in text
+        assert "separate contexts" in text
         assert "Translate hello" in text
     finally:
         await runner.stop()
@@ -84,6 +108,7 @@ def test_client_tool_policy_reaches_agent_without_changing_selection(client, mon
     assert response.status_code == 200
     instruction, data = prompts[0].split("\n", 1)
     assert "Do not use your own tools" in instruction
+    assert "separate contexts" in instruction
     assert "Do not invent tool results" in instruction
     assert json.loads(data)["tools"] == ([tool] if choice == "auto" else [])
     assert "Normal answer" in response.text

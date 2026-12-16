@@ -5,6 +5,17 @@ import pytest
 from acpbox.tool_bridge import build_tool_prompt, parse_tool_call, validate_tool_definitions
 
 
+def test_workspace_path_guard_checks_nested_absolute_paths(tmp_path):
+    """Only absolute paths at or under the agent workspace are rejected."""
+    from acpbox.tool_bridge import contains_workspace_path
+
+    workspace = tmp_path / "agent"
+    assert contains_workspace_path({"items": [{"path": str(workspace / "sub" / "file")}]}, str(workspace))
+    assert not contains_workspace_path({"path": str(tmp_path / "agent-other" / "file")}, str(workspace))
+    assert not contains_workspace_path({"path": "sub/file"}, str(workspace))
+    assert not contains_workspace_path({"command": f"read {workspace}"}, str(workspace))
+
+
 def test_client_file_tool_prompt_distinguishes_agent_and_client_workspaces():
     """Client file tools are guided by the client's workspace, not the agent's."""
     tools = [{"type": "function", "function": {"name": "read_files", "parameters": {"type": "object", "properties": {}}}}]

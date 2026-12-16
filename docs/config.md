@@ -1,5 +1,7 @@
 # Configuration
 
+For client tools, consider setting `acp.workspace` to an operator-created, nearly empty directory dedicated to the agent and separate from the client's working directory. The gateway does not create or protect this directory, prevent access outside it, or modify existing workspace files. Shared-workspace configurations are possible, but the optional path guard may reject legitimate calls in those configurations.
+
 **LLM via ACP** is configured via a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. Use `config.example.yaml` as a template. Host launchers do not load `.env`; set process environment variables explicitly.
 
 ## Host launchers
@@ -55,6 +57,7 @@ gateway:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `client_tools` | boolean | `false` | Opt in to the experimental Chat client-tool bridge. Agent output is prompt-mediated and not guaranteed; see [API mapping](api-mapping.md). Env: `ACPBOX_GATEWAY_CLIENT_TOOLS`. |
+| `reject_agent_workspace_tool_paths` | boolean | `false` | Reject generated client tool calls containing an absolute path within the agent workspace. Use only with a dedicated workspace; see the limitations below. Env: `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
 | `host` | string | `127.0.0.1` | Host to bind the gateway HTTP server. Explicitly set `0.0.0.0` to listen on all IPv4 interfaces. |
 | `port` | integer | 8080 | Port for the gateway. |
 | `workers` | integer | 1 | Uvicorn worker **processes** (minimum 1). Total ACP processes are `workers * acp.processes`. |
@@ -72,6 +75,7 @@ gateway:
 | `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
 | `ACPBOX_GATEWAY_HOST` | gateway | Host to bind. |
 | `ACPBOX_GATEWAY_CLIENT_TOOLS` | gateway | Opt in to experimental Chat client tools. Legacy alias: `GATEWAY_CLIENT_TOOLS`. |
+| `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS` | gateway | Enable the agent workspace path guard. Legacy alias: `GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
 | `ACPBOX_GATEWAY_PORT` | gateway | Port. |
 | `ACPBOX_GATEWAY_WORKERS` | gateway | Uvicorn worker process count. |
 | `ACPBOX_GATEWAY_THREADS` | gateway | Used only if **`uvicorn.run`** in your environment accepts **`threads`**. |

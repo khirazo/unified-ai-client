@@ -96,6 +96,10 @@ class GatewayConfig(BaseModel):
     """Gateway HTTP server settings. Overridable via ACPBOX_GATEWAY_* env."""
 
     client_tools: bool = Field(default=False, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
+    reject_agent_workspace_tool_paths: bool = Field(
+        default=False, description="Reject agent workspace paths in client tool calls. "
+        "Env: ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS.",
+    )
     host: str = Field(default="127.0.0.1", description="Host to bind. Env: ACPBOX_GATEWAY_HOST.")
     port: int = Field(default=8080, ge=1, le=65535, description="Port for the gateway. Env: ACPBOX_GATEWAY_PORT.")
     workers: int = Field(
@@ -183,6 +187,9 @@ class Config(BaseModel):
         client_tools_raw = _env_get("ACPBOX_GATEWAY_CLIENT_TOOLS", "GATEWAY_CLIENT_TOOLS")
         if client_tools_raw is not None and client_tools_raw.strip():
             gateway_data["client_tools"] = client_tools_raw.strip()
+        guard_raw = _env_get("ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS", "GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS")
+        if guard_raw is not None and guard_raw.strip():
+            gateway_data["reject_agent_workspace_tool_paths"] = guard_raw.strip()
         gateway_host_raw = _env_get("ACPBOX_GATEWAY_HOST", "GATEWAY_HOST")
         if gateway_host_raw is not None:
             gateway_data["host"] = gateway_host_raw

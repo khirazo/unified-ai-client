@@ -43,3 +43,7 @@ ACP is a standard for communication between AI agents and clients. Key facts:
 
 - Comments in code are in English.
 - Specs and user-facing docs may be in any language as needed.
+
+## Client tool path guard
+
+The optional `gateway.reject_agent_workspace_tool_paths` setting rejects newly generated Chat client tool calls that contain absolute paths within the agent workspace, with HTTP 502 `tool_bridge_agent_workspace_path`. It is disabled by default; matching and limitations are described in [API mapping](api-mapping.md).

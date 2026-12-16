@@ -1,6 +1,7 @@
 """Parse client tool calls from agent text."""
 
 import json
+import os
 import re
 from typing import Any
 
@@ -9,6 +10,22 @@ from acpbox.tool_schema import validate_tool_arguments, validate_tool_schema
 
 _OPEN = "<tool_call>"
 _CLOSE = "</tool_call>"
+
+
+def contains_workspace_path(value: Any, workspace: str) -> bool:
+    """Find lexical absolute paths inside the agent workspace in JSON values."""
+    if isinstance(value, dict):
+        return any(contains_workspace_path(item, workspace) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_workspace_path(item, workspace) for item in value)
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return False
+    candidate = os.path.normcase(os.path.normpath(value))
+    root = os.path.normcase(os.path.abspath(workspace))
+    try:
+        return os.path.commonpath((root, candidate)) == root
+    except ValueError:
+        return False
 
 
 def build_tool_prompt(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> str:

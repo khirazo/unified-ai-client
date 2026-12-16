@@ -129,3 +129,7 @@ ruff check .
 ## License
 
 This project is licensed under the MIT License, see the [LICENSE](LICENSE) file in the repository root for details.
+
+## Agent workspace and client tools
+
+For experimental client tools, configure `acp.workspace` as an operator-created directory separate from the client workspace where practical. This separation is advisory and does not isolate filesystem access. The optional `gateway.reject_agent_workspace_tool_paths` setting rejects some generated client tool calls that point into the agent workspace; it is disabled by default and is not a security boundary. Review proposed tool paths and approve operations individually. See [configuration](docs/config.md) and [API mapping](docs/api-mapping.md) for details and limitations.

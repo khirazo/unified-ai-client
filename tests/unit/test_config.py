@@ -8,6 +8,18 @@ from pydantic import ValidationError
 from acpbox.config import Config, load_yaml_config
 
 
+def test_workspace_path_guard_configuration(monkeypatch, tmp_path):
+    """The path guard is opt-in and the environment overrides YAML."""
+    assert Config().gateway.reject_agent_workspace_tool_paths is False
+    path = tmp_path / "config.yaml"
+    path.write_text("gateway:\n  reject_agent_workspace_tool_paths: false\n", encoding="utf-8")
+    monkeypatch.setenv("ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS", "true")
+    assert Config.load(path).gateway.reject_agent_workspace_tool_paths is True
+    monkeypatch.setenv("ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS", "invalid")
+    with pytest.raises(ValidationError):
+        Config.load(path)
+
+
 def test_process_pool_size_defaults_to_one():
     """Existing installations continue to run one ACP process per worker."""
     assert Config().acp.processes == 1

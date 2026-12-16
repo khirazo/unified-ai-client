@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,7 +21,7 @@ from acpbox.mapping import (
 from acpbox.routes.disconnect import until_disconnect
 from acpbox.schemas import CreateChatCompletionRequest
 from acpbox.schemas import ChatCompletionToolChoiceMessage
-from acpbox.tool_bridge import build_tool_prompt, parse_tool_call, validate_tool_definitions
+from acpbox.tool_bridge import build_tool_prompt, contains_workspace_path, parse_tool_call, validate_tool_definitions
 
 router = APIRouter(prefix="/v1/chat/completions", tags=["Chat"])
 
@@ -156,6 +157,12 @@ async def _tool_completion(request: Request, body: CreateChatCompletionRequest, 
     response = acp_aggregated_text_to_chat_completion(text if call is None else "", body.model, acp_raw=updates)
     if call is not None:
         name, arguments = call
+        config = request.app.state.config
+        if config.gateway.reject_agent_workspace_tool_paths and contains_workspace_path(
+            arguments, str(Path(config.acp.workspace).expanduser().resolve()),
+        ):
+            raise HTTPException(status_code=502, detail=openai_error_body(
+                "Client tool call references the agent workspace", "tool_bridge_agent_workspace_path"))
         response.choices[0].message = ChatCompletionToolChoiceMessage(role="assistant", content=None, tool_calls=[{
             "id": f"call_{uuid.uuid4().hex}", "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
