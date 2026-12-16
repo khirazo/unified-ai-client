@@ -40,8 +40,8 @@ acp:
 gateway:
   # Experimental client tool bridge; see docs/api-mapping.md.
   client_tools: false
-  # Optional guard for a dedicated agent workspace; see docs/config.md for limitations.
-  reject_agent_workspace_tool_paths: false
+  # May reject legitimate shared or remote client paths; set false after reviewing the trade-off.
+  reject_agent_workspace_tool_paths: true
   host: "127.0.0.1"
   port: 8080
   workers: 1

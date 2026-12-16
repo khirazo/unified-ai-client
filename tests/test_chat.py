@@ -13,11 +13,13 @@ from tests.unit.test_acp_stdio import _make_runner, _read_trace
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_workspace_path_guard_rejects_tool_call_before_response(client, monkeypatch, tmp_path, stream):
-    """The opt-in guard rejects agent workspace paths for JSON and SSE."""
+@pytest.mark.parametrize("guard_enabled", [True, False])
+def test_workspace_path_guard_can_be_disabled(client, monkeypatch, tmp_path, stream, guard_enabled):
+    """The guard rejects agent paths by default and permits them when disabled."""
     config = client.app.state.config
     config.gateway.client_tools = True
-    config.gateway.reject_agent_workspace_tool_paths = True
+    if not guard_enabled:
+        config.gateway.reject_agent_workspace_tool_paths = False
     config.acp.workspace = str(tmp_path)
 
     async def fake_stream(**kwargs):
@@ -30,9 +32,13 @@ def test_workspace_path_guard_rejects_tool_call_before_response(client, monkeypa
         "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
     response = client.post("/v1/chat/completions", json={"model": "router", "stream": stream,
         "messages": [{"role": "user", "content": "Read"}], "tools": [tool]})
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "tool_bridge_agent_workspace_path"
-    assert str(tmp_path) not in response.text
+    if guard_enabled:
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "tool_bridge_agent_workspace_path"
+        assert str(tmp_path) not in response.text
+    else:
+        assert response.status_code == 200
+        assert '"tool_calls"' in response.text
 
 
 @pytest.mark.asyncio

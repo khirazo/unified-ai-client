@@ -97,7 +97,7 @@ class GatewayConfig(BaseModel):
 
     client_tools: bool = Field(default=False, description="Experimental client tool bridge. Env: ACPBOX_GATEWAY_CLIENT_TOOLS.")
     reject_agent_workspace_tool_paths: bool = Field(
-        default=False, description="Reject agent workspace paths in client tool calls. "
+        default=True, description="Reject agent workspace paths in client tool calls. "
         "Env: ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS.",
     )
     host: str = Field(default="127.0.0.1", description="Host to bind. Env: ACPBOX_GATEWAY_HOST.")

@@ -1,6 +1,6 @@
 # Configuration
 
-For client tools, consider setting `acp.workspace` to an operator-created, nearly empty directory dedicated to the agent and separate from the client's working directory. The gateway does not create or protect this directory, prevent access outside it, or modify existing workspace files. Shared-workspace configurations are possible, but the optional path guard may reject legitimate calls in those configurations.
+For client tools, consider setting `acp.workspace` to an operator-created, nearly empty directory dedicated to the agent and separate from the client's working directory. The gateway does not create or protect this directory, prevent access outside it, or modify existing workspace files. The path guard is enabled by default and can reject legitimate calls in existing shared-workspace configurations or when a remote client uses the same path string for a different location. After reviewing that risk, operators can set `gateway.reject_agent_workspace_tool_paths: false` in YAML or `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS=false` in the environment. Environment settings override YAML. Disabling the guard removes this check; individual tool approval remains important.
 
 **LLM via ACP** is configured via a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. Use `config.example.yaml` as a template. Host launchers do not load `.env`; set process environment variables explicitly.
 
@@ -57,7 +57,7 @@ gateway:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `client_tools` | boolean | `false` | Opt in to the experimental Chat client-tool bridge. Agent output is prompt-mediated and not guaranteed; see [API mapping](api-mapping.md). Env: `ACPBOX_GATEWAY_CLIENT_TOOLS`. |
-| `reject_agent_workspace_tool_paths` | boolean | `false` | Reject generated client tool calls containing an absolute path within the agent workspace. Use only with a dedicated workspace; see the limitations below. Env: `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
+| `reject_agent_workspace_tool_paths` | boolean | `true` | Reject generated client tool calls containing an absolute path within the agent workspace. May reject legitimate shared or remote client paths; set to `false` if appropriate after reviewing the trade-off. Env: `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
 | `host` | string | `127.0.0.1` | Host to bind the gateway HTTP server. Explicitly set `0.0.0.0` to listen on all IPv4 interfaces. |
 | `port` | integer | 8080 | Port for the gateway. |
 | `workers` | integer | 1 | Uvicorn worker **processes** (minimum 1). Total ACP processes are `workers * acp.processes`. |
@@ -75,7 +75,7 @@ gateway:
 | `ACPBOX_ACP_PERMISSION_POLICY` | acp | `deny` (default) or `allow_once`. The legacy alias is `ACP_PERMISSION_POLICY`. |
 | `ACPBOX_GATEWAY_HOST` | gateway | Host to bind. |
 | `ACPBOX_GATEWAY_CLIENT_TOOLS` | gateway | Opt in to experimental Chat client tools. Legacy alias: `GATEWAY_CLIENT_TOOLS`. |
-| `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS` | gateway | Enable the agent workspace path guard. Legacy alias: `GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
+| `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS` | gateway | Enable or disable the agent workspace path guard; defaults to `true`. Legacy alias: `GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS`. |
 | `ACPBOX_GATEWAY_PORT` | gateway | Port. |
 | `ACPBOX_GATEWAY_WORKERS` | gateway | Uvicorn worker process count. |
 | `ACPBOX_GATEWAY_THREADS` | gateway | Used only if **`uvicorn.run`** in your environment accepts **`threads`**. |
