@@ -9,6 +9,8 @@ config.yaml
 build/
 dist/
 .coverage
-work/
+.work/
 AGENTS.local.md
 .vscode/
+
+/.local/
