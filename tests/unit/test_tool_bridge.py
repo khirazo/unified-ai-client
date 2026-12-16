@@ -16,6 +16,28 @@ def test_workspace_path_guard_checks_nested_absolute_paths(tmp_path):
     assert not contains_workspace_path({"command": f"read {workspace}"}, str(workspace))
 
 
+def test_workspace_path_guard_normalizes_dot_segments_and_preserves_boundaries(tmp_path):
+    """Lexical normalization must not confuse siblings with descendants."""
+    from acpbox.tool_bridge import contains_workspace_path
+
+    workspace = tmp_path / "agent"
+    assert contains_workspace_path(str(workspace), str(workspace))
+    assert contains_workspace_path(str(workspace / "child" / ".." / "probe"), str(workspace))
+    assert not contains_workspace_path(str(workspace / ".." / "outside"), str(workspace))
+
+
+def test_workspace_path_guard_uses_native_case_and_separator_rules(tmp_path):
+    """Windows matches case and separators; POSIX retains case sensitivity."""
+    import os
+    from acpbox.tool_bridge import contains_workspace_path
+
+    workspace = str(tmp_path / "Agent")
+    changed_case = workspace.swapcase()
+    assert contains_workspace_path(changed_case, workspace) is (os.name == "nt")
+    if os.name == "nt":
+        assert contains_workspace_path(workspace.replace("\\", "/") + "/file", workspace)
+
+
 def test_client_file_tool_prompt_distinguishes_agent_and_client_workspaces():
     """Client file tools are guided by the client's workspace, not the agent's."""
     tools = [{"type": "function", "function": {"name": "read_files", "parameters": {"type": "object", "properties": {}}}}]
