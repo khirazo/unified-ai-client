@@ -139,6 +139,9 @@ def create_app(config_path: str | None = None) -> FastAPI:
         description="OpenAI-compatible API that translates to Agent Client Protocol (ACP) over stdio.",
         lifespan=lifespan,
     )
+    from acpbox.diagnostics import RequestDiagnostics
+
+    app.add_middleware(RequestDiagnostics)
     app.state.config = config
 
     @app.exception_handler(HTTPException)
