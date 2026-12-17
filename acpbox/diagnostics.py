@@ -5,7 +5,37 @@ import logging
 import time
 import uuid
 
+from acpbox.acp_stdio import AcpStdioError
+
 logger = logging.getLogger("acpbox.diagnostics")
+
+
+def classify_error_code(code: object) -> str:
+    """Classify known errors without exposing arbitrary error values."""
+    if code == "acp_timeout":
+        return "timeout"
+    if code in ("invalid_input", "invalid_model", "invalid_effort"):
+        return "input_rejected"
+    if isinstance(code, str) and code in {
+        "acp_agent_error", "acp_auth_required", "acp_eof", "acp_invalid_message",
+        "acp_invalid_default_effort", "acp_router_conflict", "acp_selection_unconfirmed",
+        "acp_launch_error", "server_error",
+    }:
+        return "acp_error" if code != "server_error" else "error"
+    if code in ("tool_bridge_invalid_response", "tool_bridge_agent_workspace_path"):
+        return "tool_rejected"
+    return "error"
+
+
+def _exception_result(exc: BaseException) -> str:
+    if isinstance(exc, AcpStdioError):
+        result = classify_error_code(exc.code)
+        return "acp_error" if result == "error" else result
+    if isinstance(exc, BaseExceptionGroup):
+        results = {_exception_result(child) for child in exc.exceptions}
+        if len(results) == 1:
+            return results.pop()
+    return "error"
 
 
 class RequestDiagnostics:
@@ -25,6 +55,8 @@ class RequestDiagnostics:
         status = None
         completed = False
         outcome = "error"
+        result = "error"
+        phase = "before_response"
 
         async def observe(message):
             nonlocal status, completed
@@ -37,12 +69,25 @@ class RequestDiagnostics:
         try:
             await self.app(scope, receive, observe)
             outcome = "completed" if completed else "incomplete"
+            result = scope.get("state", {}).get("diagnostic_result")
+            if result is None:
+                result = "success" if completed and status is not None and status < 400 else "error"
+            if not completed:
+                result = "incomplete"
+            if result in ("success", "incomplete"):
+                phase = "after_response"
         except asyncio.CancelledError:
             outcome = "cancelled"
+            result = "cancelled"
+            phase = "after_response" if status is not None else "before_response"
+            raise
+        except Exception as exc:
+            result = _exception_result(exc)
+            phase = "after_response" if status is not None else "before_response"
             raise
         finally:
             logger.info(
-                "request_complete request_id=%s route=%s status=%s outcome=%s duration_ms=%d",
-                request_id, route, status, outcome, int((time.monotonic() - started) * 1000),
+                "request_complete request_id=%s route=%s status=%s outcome=%s result=%s phase=%s duration_ms=%d",
+                request_id, route, status, outcome, result, phase, int((time.monotonic() - started) * 1000),
                 extra={"request_id": request_id},
             )

@@ -31,6 +31,7 @@ def register_openai_validation_handler(app: FastAPI) -> None:
     """Register an OpenAI-shaped request-validation error handler."""
     @app.exception_handler(RequestValidationError)
     async def openai_style_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        request.scope.setdefault("state", {})["diagnostic_result"] = "input_rejected"
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"error": {

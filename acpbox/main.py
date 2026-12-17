@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 
 from acpbox.acp_stdio import AcpRunner, AcpRunnerPool, AcpStdioError
 from acpbox.config import Config
+from acpbox.diagnostics import classify_error_code
 from acpbox.errors import register_openai_validation_handler
 from acpbox.routes import agent_config, chat, models, responses
 
@@ -148,6 +149,11 @@ def create_app(config_path: str | None = None) -> FastAPI:
     async def openai_style_http_exception(request: Request, exc: HTTPException):
         """Return OpenAI-style error body: { \"error\": { \"code\", \"message\" } }."""
         detail = exc.detail
+        if isinstance(detail, dict):
+            result = classify_error_code(detail.get("code"))
+            if isinstance(exc.__cause__, AcpStdioError) and result == "error":
+                result = "acp_error"
+            request.scope.setdefault("state", {})["diagnostic_result"] = result
         if isinstance(detail, dict) and "message" in detail:
             return JSONResponse(
                 status_code=exc.status_code,
