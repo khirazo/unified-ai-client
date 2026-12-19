@@ -11,6 +11,83 @@ from acpbox.diagnostics import RequestDiagnostics
 from acpbox.main import create_app
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", [
+    ("/v1/chat/completions", {"model": "model-a", "messages": [{"role": "user", "content": "private-marker"}]}),
+    ("/v1/chat/completions", {"model": "model-a", "messages": [{"role": "user", "content": "private-marker"}],
+                               "stream": True}),
+    ("/v1/chat/completions", {"model": "model-a", "messages": [{"role": "user", "content": "private-marker"}],
+                               "stream": True, "tool_choice": "none"}),
+    ("/v1/responses", {"model": "model-a", "input": "private-marker"}),
+])
+async def test_permission_decision_correlates_to_http_completion(tmp_path, caplog, path, body):
+    """Permission decisions and completion share the request and leased runner identifiers."""
+    import httpx
+    from acpbox.acp_stdio import AcpRunnerPool
+    from tests.unit.test_acp_stdio import _make_runner
+
+    runner, _ = _make_runner(tmp_path, "stream_permission", permission_policy="allow_once", router_model="model-a")
+    pool = AcpRunnerPool([runner])
+    app = create_app()
+    app.state.runner = pool
+    caplog.set_level(logging.INFO, logger="acpbox.acp_stdio")
+    caplog.set_level(logging.INFO, logger="acpbox.diagnostics")
+    await pool.start()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(path, json=body)
+        assert response.status_code == 200, response.text
+    finally:
+        await pool.stop()
+    completion = next(r for r in caplog.records if r.name == "acpbox.diagnostics")
+    acquisition = next(r.message for r in caplog.records if "runner_acquired" in r.message)
+    decision = next(r.message for r in caplog.records if "ACP permission decision" in r.message)
+    assert f"request_id={completion.request_id}" in acquisition
+    assert f"request_id={completion.request_id}" in decision
+    assert acquisition.split("runner_id=")[1] == decision.split("runner_id=")[1].split()[0]
+    assert "private-marker" not in decision and "grant-123" not in decision
+    decisions = [r.message for r in caplog.records if "ACP permission decision" in r.message]
+    assert len(decisions) == 2
+    assert all(f"request_id={completion.request_id}" in message for message in decisions)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_requests_keep_runner_correlations_separate(tmp_path, caplog):
+    """Concurrent turns associate each permission decision with its own lease and completion."""
+    import httpx
+    from acpbox.acp_stdio import AcpRunnerPool
+    from tests.unit.test_acp_stdio import _make_runner
+
+    runners = []
+    for index in range(2):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        runner, _ = _make_runner(directory, router_model="model-a")
+        runners.append(runner)
+    pool = AcpRunnerPool(runners)
+    app = create_app()
+    app.state.runner = pool
+    caplog.set_level(logging.INFO, logger="acpbox.acp_stdio")
+    caplog.set_level(logging.INFO, logger="acpbox.diagnostics")
+    await pool.start()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            body = {"model": "model-a", "messages": [{"role": "user", "content": "hello"}]}
+            responses = await asyncio.gather(*(client.post("/v1/chat/completions", json=body) for _ in range(2)))
+        assert all(response.status_code == 200 for response in responses)
+    finally:
+        await pool.stop()
+    completions = {r.request_id for r in caplog.records if r.name == "acpbox.diagnostics"}
+    acquisitions = [r.message for r in caplog.records if "runner_acquired" in r.message]
+    decisions = [r.message for r in caplog.records if "ACP permission decision" in r.message]
+    assert len(completions) == len(acquisitions) == len(decisions) == 2
+    for acquisition in acquisitions:
+        fields = dict(field.split("=", 1) for field in acquisition.split()[1:])
+        assert fields["request_id"] in completions
+        assert sum(f"request_id={fields['request_id']}" in decision and
+                   f"runner_id={fields['runner_id']}" in decision for decision in decisions) == 1
+
+
 def test_request_diagnostics_records_response_without_private_input(caplog):
     """A rejected request receives a unique diagnostic event without its body."""
     app = create_app()

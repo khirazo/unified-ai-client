@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 
-from acpbox.acp_stdio import AcpStdioError
+from acpbox.acp_stdio import AcpStdioError, diagnostic_request_id
 
 logger = logging.getLogger("acpbox.diagnostics")
 
@@ -51,6 +51,7 @@ class RequestDiagnostics:
             await self.app(scope, receive, send)
             return
         request_id = uuid.uuid4().hex
+        context_token = diagnostic_request_id.set(request_id)
         started = time.monotonic()
         status = None
         completed = False
@@ -86,6 +87,7 @@ class RequestDiagnostics:
             phase = "after_response" if status is not None else "before_response"
             raise
         finally:
+            diagnostic_request_id.reset(context_token)
             logger.info(
                 "request_complete request_id=%s route=%s status=%s outcome=%s result=%s phase=%s duration_ms=%d",
                 request_id, route, status, outcome, result, phase, int((time.monotonic() - started) * 1000),

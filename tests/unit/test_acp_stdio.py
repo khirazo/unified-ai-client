@@ -258,6 +258,10 @@ for line in sys.stdin:
         )
         if scenario == "stream_delay":
             time.sleep(10)
+        if scenario == "stream_permission":
+            write({"jsonrpc": "2.0", "id": "late-permission", "method": "session/request_permission",
+                   "params": {"sessionId": session_id, "toolCall": {"toolCallId": "tool-1"}, "options": []}})
+            trace(json.loads(next(sys.stdin)))
         write({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
 '''
 
@@ -310,6 +314,50 @@ async def test_pool_isolates_interrupted_fake_agent_from_concurrent_turn(tmp_pat
 
 
 class TestAcpRunner:
+    @pytest.mark.asyncio
+    async def test_closed_stream_does_not_reuse_request_context(self, tmp_path: Path, caplog):
+        """Closing an interrupted stream clears its lease before the runner is reused."""
+        import logging
+        from acpbox.acp_stdio import diagnostic_request_id
+
+        runner, _ = _make_runner(tmp_path, "stream_delay")
+        pool = AcpRunnerPool([runner])
+        caplog.set_level(logging.INFO, logger="acpbox.acp_stdio")
+        await pool.start()
+        token = diagnostic_request_id.set("first-request")
+        try:
+            stream = pool.run_turn_stream([{"type": "text", "text": "hello"}])
+            assert (await stream.__anext__())[0] == "text"
+            await stream.aclose()
+        finally:
+            diagnostic_request_id.reset(token)
+        try:
+            await pool.run_turn([{"type": "text", "text": "hello"}], request_timeout=0.2)
+        except AcpStdioError:
+            pass
+        finally:
+            await pool.stop()
+        decisions = [r.message for r in caplog.records if "ACP permission decision" in r.message]
+        assert len(decisions) == 2
+        assert "request_id=first-request" in decisions[0]
+        assert "request_id=none" in decisions[1]
+
+    @pytest.mark.asyncio
+    async def test_permission_log_identifies_runner_without_request(self, tmp_path: Path, caplog):
+        """A direct runner records an unassociated permission decision without agent content."""
+        import logging
+
+        runner, _ = _make_runner(tmp_path, permission_policy="allow_once")
+        caplog.set_level(logging.INFO, logger="acpbox.acp_stdio")
+        await runner.start()
+        try:
+            await runner.run_turn([{"type": "text", "text": "private-marker"}])
+        finally:
+            await runner.stop()
+        decision = next(r.message for r in caplog.records if "ACP permission decision" in r.message)
+        assert "runner_id=" in decision and "request_id=none" in decision
+        assert "grant-123" not in decision and "private-marker" not in decision
+
     @pytest.mark.asyncio
     async def test_setter_notification_confirms_model_and_effort(self, tmp_path: Path):
         """A same-session settings update can confirm a setter with no snapshot in its reply."""

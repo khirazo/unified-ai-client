@@ -37,6 +37,10 @@ Chat and Responses also cancel pending work on an HTTP disconnect before respons
 
 Agent permission requests received while initializing or setting session options use the same configured permission policy as requests during a prompt. Other agent requests during these operations receive a JSON-RPC method-not-found response.
 
+Permission decision logs identify the runner and the tracked Chat or Responses request whose lease was active when the decision was observed. Requests outside a tracked lease use `request_id=none`. A delayed agent message may originate from earlier work, and the decision is logged before its response is written; these identifiers do not prove causation or delivery.
+
+Permission decision logs identify the runner and the tracked Chat or Responses request whose lease was active when the decision was observed. Requests outside a tracked lease use `request_id=none`. A delayed agent message may originate from earlier work, and the decision is logged before its response is written; these identifiers do not prove causation or delivery.
+
 Agent requests and gateway requests have independent JSON-RPC ID namespaces. During prompts as well as setup, an incoming message with a method and ID is handled as an agent request even if its ID matches the outstanding gateway request.
 
 During option selection, ACPBox tracks updates for the active session until the setter replies. The full configuration in the reply takes precedence. If the reply omits it, ACPBox can use a configuration update received before that reply. Before sending the prompt, ACPBox checks that later setters have preserved the selected mode and model.

@@ -13,6 +13,7 @@ import sys
 import uuid
 from collections import deque
 from contextlib import aclosing, asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from ctypes import wintypes
@@ -29,6 +30,7 @@ TurnStreamEvent = (
 )
 
 logger = logging.getLogger(__name__)
+diagnostic_request_id: ContextVar[str | None] = ContextVar("diagnostic_request_id", default=None)
 
 
 class _WindowsJob:
@@ -390,6 +392,8 @@ class AcpRunner:
         self._stderr_drain_task: asyncio.Task[None] | None = None
         self._active_session: str | None = None
         self._needs_restart = False
+        self._diagnostic_runner_id = uuid.uuid4().hex
+        self._diagnostic_request_id: str | None = None
 
     async def _recover_interrupted(self) -> None:
         """Cancel the session and discard the process whose stream may be out of sync."""
@@ -428,7 +432,9 @@ class AcpRunner:
         result = RequestPermissionResponse.model_validate({"outcome": outcome}).model_dump(
             by_alias=True, exclude_none=True
         )
-        logger.info("ACP permission decision: policy=%s outcome=%s", self._permission_policy, outcome["outcome"])
+        logger.info("ACP permission decision: policy=%s outcome=%s runner_id=%s request_id=%s",
+                    self._permission_policy, outcome["outcome"], self._diagnostic_runner_id,
+                    self._diagnostic_request_id or "none")
         await _write_message(self._stdin_writer, {"jsonrpc": "2.0", "id": perm_id, "result": result})
 
     async def _handle_agent_request(self, msg: dict[str, Any]) -> None:
@@ -1004,9 +1010,14 @@ class AcpRunnerPool:
             if self._state != "running":
                 raise AcpStdioError("ACP pool is not running")
             runner = self._available.popleft()
+        runner._diagnostic_request_id = diagnostic_request_id.get()
+        if runner._diagnostic_request_id is not None:
+            logger.info("runner_acquired request_id=%s runner_id=%s", runner._diagnostic_request_id,
+                        runner._diagnostic_runner_id)
         try:
             yield runner
         finally:
+            runner._diagnostic_request_id = None
             with anyio.CancelScope(shield=True):
                 async with self._condition:
                     if self._state == "running":
