@@ -16,6 +16,8 @@ The launchers require a YAML file, export its absolute path as `ACPBOX_CONFIG_PA
 
 For a shared Windows and WSL checkout, use separate checkouts or different `UV_PROJECT_ENVIRONMENT` paths. Virtual environments are platform-specific and must not be copied between environments.
 
+On Windows, `create-shortcut.cmd` creates a desktop shortcut to the PowerShell launcher, asking before replacing an existing shortcut. The gateway runs in a console using the normal configuration selection. Recreate the shortcut if the checkout moves. Both the creator and shortcut use a process-scoped PowerShell execution policy bypass; creating the shortcut does not configure the gateway or agent.
+
 ## Configuration and network access
 
 Process environment variables override YAML. The launchers do not load `.env`; set environment variables explicitly before starting the process. See [configuration](config.md) and `.env.example` for supported values. Never commit credentials or put them in YAML.

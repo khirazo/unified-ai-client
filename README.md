@@ -71,6 +71,8 @@ On Windows PowerShell:
 
 The launchers prefer `uv run --locked -- acpbox`, then the checkout's `.venv`, then a prepared Python 3.11+ environment that already contains LLM via ACP. They do not install packages into a global Python environment. Use `-ConfigPath` in PowerShell or `--config` in the shell launcher to select another YAML file; a relative path is resolved from the directory where the launcher was invoked. On Windows PowerShell 5.1, if execution policy blocks the script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-via-acp.ps1` once or follow your organization's policy.
 
+On Windows, double-click `create-shortcut.cmd` to create a desktop shortcut that starts the gateway in a console. Confirm before replacing an existing shortcut. Recreate it after moving the checkout. The shortcut uses the launcher's normal configuration selection, including `ACPBOX_CONFIG_PATH` or the checkout's `config.yaml`; prepare the configuration and agent separately. The creator and shortcut bypass PowerShell execution policy only for their respective processes.
+
 Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows and WSL. Their virtual environments are not interchangeable. See [deployment](docs/deployment.md).
 
 1. **Config** – Copy `config.example.yaml` to `config.yaml` and adjust. Every option can also be set via environment (see `.env.example`).
