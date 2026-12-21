@@ -12,9 +12,9 @@ The repository contains `.acp-workspace/.gitignore`, so a fresh checkout has the
 
 From a checkout, `llm-via-acp.ps1` on Windows and `llm-via-acp.sh` on macOS, Linux, or WSL require a YAML file and export its absolute path as `ACPBOX_CONFIG_PATH`. They prefer `uv run --locked -- acpbox`, then a checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher when the YAML file is not the checkout's `config.yaml`.
 
-See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and the limits of IBM Bob validation. See the [agent validation runbook](validation.md), including its [IBM Bob profile](validation.md#ibm-bob-profile), for the isolated direct-gateway and client E2E procedure.
+See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and its limits. See the [agent validation runbook](validation.md) for the isolated direct-gateway and client E2E procedure.
 
-`config.example.yaml` selects the Codex ACP adapter by default and includes disabled IBM Bob Shell, Claude ACP, and OpenCode profiles. The Claude and active Codex examples use pinned `npx` launch commands used for isolated validation. Use an isolated workspace for live checks, retain `permission_policy: deny`, and do not place credentials in the YAML file.
+`config.example.yaml` selects the Codex ACP adapter by default and includes disabled examples for other agents. The Claude and active Codex examples use pinned `npx` launch commands used for isolated validation. Use an isolated workspace for live checks, retain `permission_policy: deny`, and do not place credentials in the YAML file.
 
 ## YAML structure
 

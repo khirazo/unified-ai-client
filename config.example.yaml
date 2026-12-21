@@ -20,12 +20,11 @@ acp:
   # Keep live-validation workspaces isolated, retain permission_policy: deny,
   # and never add secrets.
 
-  # IBM Bob Shell (limited Windows validation; complete Bob authentication first).
+  # IBM Bob Shell (limited Windows validation; authenticate first).
   # command: ['bob', 'acp']
   # mode: ask
   # router_model: bob-auto
-  # Bob advertises modes, not an underlying selectable model. `bob-auto` is the
-  # gateway-visible router alias; do not add --trust, --accept-license, or --auto-approve.
+  # The router alias is a gateway-visible ID, not an underlying model selection.
 
   # Claude ACP adapter (npx command used for isolated validation).
   # command: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.101.0']

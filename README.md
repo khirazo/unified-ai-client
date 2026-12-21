@@ -51,7 +51,7 @@ The compatible distribution name and command remain **`acpbox`** (uvicorn-driven
 
 LLM via ACP currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
-Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). This repository does not currently track a CI workflow.
+Platform and agent compatibility evidence is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). This repository does not currently track a CI workflow.
 
 **Git clone** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
 
@@ -88,7 +88,7 @@ Use separate checkouts or separate `UV_PROJECT_ENVIRONMENT` values for Windows a
    | Cursor Agent | `command: ["agent", "acp"]` | `export ACPBOX_ACP_COMMAND='["agent","acp"]'` |
    | Claude (ACP adapter) | `command: ["claude-agent-acp"]` | `export ACPBOX_ACP_COMMAND='["claude-agent-acp"]'` |
 
-   A bare executable is resolved using the ACP subprocess `PATH` (including Windows `PATHEXT`, so an npm `bob.cmd` wrapper can be used as `command: ["bob", "acp"]`). Use an absolute path if the binary is not on `PATH` (e.g. `["/home/you/.local/bin/agent","acp"]`). Cursor Agent must be installed and logged in (`agent login`) so the subprocess can reach your account.
+   A bare executable is resolved using the ACP subprocess `PATH`, including Windows `PATHEXT` for command wrappers. Use an absolute path if the binary is not on `PATH` (e.g. `["/home/you/.local/bin/agent","acp"]`). Cursor Agent must be installed and logged in (`agent login`) so the subprocess can reach your account.
 
 3. **Run** – Start **`acpbox`** with **`ACPBOX_CONFIG_PATH`** (and other env vars) as needed. To handle a few requests concurrently, set `acp.processes: 2` or `ACPBOX_ACP_PROCESSES=2`; the permitted range is 1–8 per worker. The total is `gateway.workers * acp.processes`. Processes share the workspace and agent authentication; check agent concurrency, resource usage and provider limits first. The tested Windows multi-worker startup problem remains unresolved; use one worker there. See [configuration](docs/config.md) for limits and recovery behavior. **`ACPBOX_GATEWAY_THREADS`** is forwarded into **`uvicorn.run`** only if your uvicorn supports a `threads=` argument.
 
@@ -131,6 +131,10 @@ ruff check .
 
 - [docs/spec.md](docs/spec.md) – This gateway: OpenAI HTTP API to Agent Client Protocol (stdio).
 - [Upstream specification references](docs/upstream-specifications.md) – pinned Agent Client Protocol and OpenAI OpenAPI sources, plus their update procedure.
+
+## Acknowledgments
+
+The design of the experimental client-tool bridge was informed by the ACP integration in [Hermes Agent](https://github.com/NousResearch/hermes-agent), particularly its prompt-based tool conversion. The reviewed reference was Hermes Agent revision `90f5ed2c426c6eb41f8975d243e4f697033ee760`, including [`agent/acp_openai_bridge.py`](https://github.com/NousResearch/hermes-agent/blob/90f5ed2c426c6eb41f8975d243e4f697033ee760/agent/acp_openai_bridge.py) and [`agent/acp_client.py`](https://github.com/NousResearch/hermes-agent/blob/90f5ed2c426c6eb41f8975d243e4f697033ee760/agent/acp_client.py).
 
 ## License
 

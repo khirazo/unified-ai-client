@@ -32,11 +32,7 @@ A success in one layer does not prove another. A Cline direct-provider check, fo
 
 An agent-specific model pin belongs in `acp.env`, not in `router_model`. For the validated Claude ACP profile, set `ANTHROPIC_MODEL` to the router-approved model and verify that the same model ID appears in `GET /v1/models`. This is Claude-specific evidence, not a universal ACP convention. If the expected model is absent, stop; do not substitute `default` merely to obtain a passing response.
 
-## IBM Bob profile
-
-For an operator-installed IBM Bob Shell, use `acp.command: [bob, acp]` and a router alias such as `acp.router_model: bob-auto`. Bob exposes internally routed modes rather than a selectable underlying model, so `bob-auto` identifies the gateway-visible router alias only. Verify that `GET /v1/models` advertises the configured alias before using it in the direct gateway smoke.
-
-Authenticate and complete any Bob-controlled setup through Bob's own procedure before starting ACPBox. Do not add `--trust`, `--accept-license`, or `--auto-approve`, and do not record Bob credentials, license text, raw agent output, or state. If Bob cannot authenticate or start, stop the live check and record only the sanitized failure classification; do not infer ACPBox compatibility or incompatibility from that result. The platform- and build-specific evidence and its limits are recorded in [agent compatibility](agent-compatibility.md#ibm-bob).
+Complete the agent's authentication and setup through its own procedure before starting the gateway. Do not automatically accept licenses, trust workspaces, or approve agent operations during validation. If the agent cannot authenticate or start, record only a sanitized failure classification; do not infer gateway compatibility from that result.
 
 ## Direct gateway smoke
 
