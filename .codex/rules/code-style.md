@@ -15,7 +15,7 @@ alwaysApply: true
 
 ## Python
 
-- Target Python >= 3.11 (CI runs 3.11). Do not use syntax or stdlib APIs introduced later.
+- Target Python >= 3.11. Do not use syntax or stdlib APIs introduced later.
 - Type hints on all functions and methods, in the modern form used across the codebase: `str | None`, `list[str]`, `dict[str, Any]`. Do not introduce `Optional`, `List`, `Dict`, or `from __future__ import annotations`.
 - Pydantic v2 API only: `BaseModel`, `Field(default=..., description=...)`, `model_dump()`, `model_validate()`. Public request/response models live in `acpbox/schemas.py`; models private to one router may stay in that router (as in `routes/agent_config.py`).
 - Imports at the top of the module, grouped stdlib / third-party / local with blank lines between groups. Use absolute `from acpbox.x import y` across packages.

@@ -2,8 +2,7 @@
 
 import uuid
 
-# chat_id (our session id) -> ACP session_id (UUID string). We use chat_id as session_id for ACP.
-# response_id -> optional chat_id for deletion mapping
+# Gateway chat IDs group response IDs for deletion; they are not ACP session IDs.
 _response_to_chat: dict[str, str] = {}
 _chat_to_responses: dict[str, set[str]] = {}  # chat_id -> set of response_ids
 
@@ -35,5 +34,5 @@ def delete_session(chat_id: str) -> bool:
 
 
 def chat_id_or_new(chat_id: str | None) -> str:
-    """Return chat_id if provided, otherwise a new UUID string (ACP session_id)."""
+    """Return the supplied gateway chat ID, or generate a new one."""
     return chat_id if chat_id else str(uuid.uuid4())

@@ -4,16 +4,16 @@ ACPBox's fake-agent tests validate its ACP client behavior without installing or
 
 ## ACPBox platform validation
 
-The pull-request workflow is configured to run the non-integration suite and Ruff on `ubuntu-latest`, `macos-latest`, and `windows-latest`. Treat each platform as CI-verified only after its job passes; a configured matrix alone is not validation evidence.
+This repository does not currently track a GitHub Actions workflow. The following records are local test results from the stated dates, not evidence that later changes were verified on every platform.
 
 | Environment | Evidence available as of 2026-11-29 | Qualification |
 | --- | --- | --- |
-| Windows, Python 3.11.16 | Full non-integration suite, Ruff, and Windows launcher/fake-agent checks passed locally. | Local Windows evidence; hosted Windows CI result must be checked in the workflow run. |
+| Windows, Python 3.11.16 | Full non-integration suite, Ruff, and Windows launcher/fake-agent checks passed locally. | Historical local Windows evidence. |
 | WSL Ubuntu, Python 3.12.3 | Full non-integration suite, Ruff, and Bash launcher/fake-agent checks passed. | WSL/Linux compatibility evidence only; not native Linux validation. |
-| Native Linux | Not run locally. | Awaiting the configured Ubuntu CI job. |
-| Native macOS | Not run locally. | Awaiting the configured macOS CI job. |
+| Native Linux | Not run locally. | Native Linux remains unverified. |
+| Native macOS | Not run locally. | Native macOS remains unverified. |
 
-The matrix uses GitHub-hosted `*-latest` labels, whose underlying images can change. Consult the relevant workflow run for the exact runner image and job result. The three POSIX permission tests are intentionally skipped on Windows because Windows `chmod` does not restrict directory writes; their POSIX behavior remains covered on POSIX runners.
+The three POSIX permission tests are intentionally skipped on Windows because Windows `chmod` does not restrict directory writes. A later WSL run on `/mnt/d` could not validate these permission tests because `chmod` did not restrict writes there; native Linux filesystem verification remains outstanding.
 
 ## IBM Bob
 
@@ -23,7 +23,7 @@ The matrix uses GitHub-hosted `*-latest` labels, whose underlying images can cha
 | IBM Bob Shell (`bob acp`) | 2.1.0 | Same workstation; sandboxed and non-sandboxed runs. | A sandboxed probe could not write Bob's state database. The equivalent probe outside the sandbox and the HTTP smoke succeeded. | Environment permission boundary, not evidence of ACP incompatibility. |
 | Other Bob versions or platforms | Not recorded | Not recorded | No evidence recorded. | Untested; do not infer support from an npm package name or from another version/platform. |
 
-All Bob observations listed above were made in the same Windows x64 environment used for this checkout. The `bob` command resolves through a PowerShell shim; the version output is Bob Shell `2.1.0` (`8afc0007b`), without inferring a package identity from that shim. The live permission checks establish only the two configured decisions for one isolated file-write request through non-streaming Chat; they do not establish behavior for other tools or in SSE. The disconnect check does not cover timeout, child-exit, or authentication recovery. The tool-session interrupt closed the listener but left a uv-spawned Python process, which was explicitly terminated; clean shutdown through a normal interactive console remains to be verified. Fake-agent CI results must not be presented as real-Bob compatibility results. Additional release gates remain in the development checkpoint and are not part of the published repository.
+All Bob observations listed above were made in the same Windows x64 environment used for this checkout. The `bob` command resolves through a PowerShell shim; the version output is Bob Shell `2.1.0` (`8afc0007b`), without inferring a package identity from that shim. The live permission checks establish only the two configured decisions for one isolated file-write request through non-streaming Chat; they do not establish behavior for other tools or in SSE. The disconnect check does not cover timeout, child-exit, or authentication recovery. The tool-session interrupt closed the listener but left a uv-spawned Python process, which was explicitly terminated; clean shutdown through a normal interactive console remains to be verified. Fake-agent test results must not be presented as real-Bob compatibility results.
 
 ## ACP SDK
 

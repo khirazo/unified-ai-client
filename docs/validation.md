@@ -4,7 +4,7 @@
 
 This runbook separates deterministic development tests from optional live-agent evidence. It lets maintainers validate an ACP adapter and an OpenAI-compatible client without storing credentials, prompts, or agent output in project artifacts.
 
-Normal CI and unit tests must use `MockRunner` or a fake stdio ACP agent. They must not require an installed agent, a network connection, credentials, or an interactive browser. Live checks are manual release evidence, not a replacement for deterministic coverage.
+The non-integration test suite uses `MockRunner` or a fake stdio ACP agent. It does not require an installed agent, credentials, or an interactive browser; some tests use loopback HTTP. Live checks are manual release evidence, not a replacement for deterministic coverage.
 
 ## Validation layers
 
@@ -12,7 +12,7 @@ Run the layers in order and stop at the first failure:
 
 | Layer | What it proves | Required isolation |
 | --- | --- | --- |
-| Fake-agent tests | ACPBox request, error, lifecycle, and mapping behavior | No real subprocess or network |
+| Fake-agent tests | Gateway request, error, lifecycle, and mapping behavior | Fake ACP subprocesses and loopback HTTP where needed; no real agent |
 | Direct gateway smoke | ACPBox can start the selected ACP adapter, advertise capabilities, and complete one fixed text turn | Dedicated workspace, loopback port, one worker |
 | Client E2E smoke | A specific client can use ACPBox with its own provider configuration | Separate client config and data directories |
 

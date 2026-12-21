@@ -31,9 +31,9 @@ sequenceDiagram
     participant Gateway
     participant AgentProcess
 
-    Note over Gateway,AgentProcess: One available ACP process from the worker pool
+    Note over Gateway,AgentProcess: One initialized ACP process from the worker pool
     Client->>Gateway: GET /v1/models
-    Gateway->>AgentProcess: initialize, session/new (reuse process)
+    Gateway->>AgentProcess: session/new (reuse process)
     AgentProcess-->>Gateway: model options or configured router alias
     Gateway-->>Client: list of models
 
@@ -51,7 +51,7 @@ The compatible distribution name and command remain **`acpbox`** (uvicorn-driven
 
 LLM via ACP currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
-Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). A configured CI matrix is not evidence until its jobs have passed.
+Platform and agent compatibility evidence, including the limited IBM Bob observation, is tracked in [docs/agent-compatibility.md](docs/agent-compatibility.md). The repeatable live-agent and client validation procedure is in [docs/validation.md](docs/validation.md). This repository does not currently track a CI workflow.
 
 **Git clone** - use the host launchers so the ACP subprocess inherits the agent installation and sign-in already available on your computer.
 
@@ -101,8 +101,6 @@ ACP permission requests are denied by default. Set `acp.permission_policy: allow
 Agent stderr in `pipe` mode is drained and discarded to avoid exposing sensitive output; `stderr_pipe_split` no longer changes this behavior. `inherit` forwards raw agent stderr and requires protected logs.
 
 Chat and Responses POST requests emit a content-free completion diagnostic with a generated request ID, route, HTTP status, outcome, fixed result classification, response phase and elapsed time. Classifications include input rejection, ACP errors, timeouts and tool-bridge rejection; unknown failures use a generic classification. The phase indicates whether a failure was observed before or after response start. Completion describes what the gateway observed while sending the response, not delivery to the client. Uvicorn access logs and agent stderr are separate and may contain sensitive information.
-
-When a request acquires a pooled runner, a diagnostic event links the request ID to a random runner ID. Permission decisions include these IDs, or `request_id=none` when no tracked request is associated. The runner ID remains the same when its agent process is restarted and changes when the runner is recreated. Association means the decision was observed during the runner lease; delayed agent messages can relate to earlier work, so the logs do not establish causation or prove delivery of the permission response. Tool arguments and agent-provided identifiers are not included in these events.
 
 When a request acquires a pooled runner, a diagnostic event links the request ID to a random runner ID. Permission decisions include these IDs, or `request_id=none` when no tracked request is associated. The runner ID remains the same when its agent process is restarted and changes when the runner is recreated. Association means the decision was observed during the runner lease; delayed agent messages can relate to earlier work, so the logs do not establish causation or prove delivery of the permission response. Tool arguments and agent-provided identifiers are not included in these events.
 

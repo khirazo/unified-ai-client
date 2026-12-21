@@ -11,7 +11,7 @@ Tests are the executable specification of ACPBox. A behavior that no test assert
 ## Commands
 
 ```bash
-# Full suite, exactly as CI runs it
+# Full non-integration suite
 .venv/bin/pytest tests/ -v -m "not integration" --cov=acpbox --cov-report=term-missing
 
 # One module or one test
@@ -19,7 +19,7 @@ Tests are the executable specification of ACPBox. A behavior that no test assert
 .venv/bin/pytest tests/test_chat.py::test_chat_completion_stream_acp_error -v
 ```
 
-There is no `pytest.ini` and no `[tool.pytest.ini_options]`; pytest runs with defaults from the repository root. CI deselects the `integration` marker.
+There is no `pytest.ini` and no `[tool.pytest.ini_options]`; pytest runs with defaults from the repository root. The non-integration command deselects the `integration` marker.
 
 ## Layout
 
@@ -48,7 +48,7 @@ New unit tests go to `tests/unit/test_<module>.py`, new route tests to `tests/te
 
 ## Testing the stdio Transport
 
-`acpbox/acp_stdio.py` and `acpbox/main.py` have almost no automated coverage. When changing them, add tests with a fake ACP agent instead of a real binary:
+When changing transport or lifecycle behavior, add tests with a fake ACP agent instead of a real binary:
 
 - write a small Python script that reads newline-delimited JSON-RPC from stdin and answers `initialize`, `session/new`, `session/set_mode`, and `session/prompt`, emitting `session/update` notifications (and, when relevant, a `session/request_permission` request) before the prompt result;
 - start it with `AcpRunner([sys.executable, str(script)], {}, str(tmp_path))`, or go end-to-end with `monkeypatch.setenv("ACPBOX_ACP_COMMAND", json.dumps([sys.executable, str(script)]))`, `create_app()` and `TestClient`;
@@ -59,8 +59,8 @@ New unit tests go to `tests/unit/test_<module>.py`, new route tests to `tests/te
 
 - `Config.load()` reads `ACPBOX_*` and legacy unprefixed variables (`ACP_COMMAND`, `GATEWAY_PORT`, ...). Tests that load config must `monkeypatch.delenv` / `monkeypatch.setenv` every variable they depend on.
 - `acpbox.session_store` is module-level state shared by all tests in the process. Use ids unique to the test.
-- No real agent binaries, network, API keys, or writes outside `tmp_path`.
-- Tests that need a real agent must carry `@pytest.mark.integration` (deselected in CI). Register the marker in `pyproject.toml` under `[tool.pytest.ini_options]` together with the first such test.
+- No real agent binaries, external network, API keys, or writes outside `tmp_path`. Loopback HTTP is allowed for local server tests.
+- Tests that need a real agent must carry `@pytest.mark.integration` (deselected by the non-integration command). Register the marker in `pyproject.toml` under `[tool.pytest.ini_options]` together with the first such test.
 
 ## Edge Cases Worth Covering
 
