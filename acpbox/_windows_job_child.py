@@ -48,7 +48,12 @@ def main() -> int:
 
     thread = threading.Thread(target=forward, daemon=True)
     thread.start()
-    result = child.wait()
+    try:
+        result = child.wait()
+    except KeyboardInterrupt:
+        child.terminate()
+        child.wait()
+        return 130
     thread.join(timeout=1)
     return result
 
