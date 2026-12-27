@@ -30,7 +30,7 @@ class Message:
 
 @dataclass(frozen=True, slots=True)
 class JsonSchemaFormat:
-    """Request provider-enforced strict JSON Schema output."""
+    """Request JSON output that conforms to the supplied JSON Schema."""
 
     name: str
     schema: dict[str, Any]
