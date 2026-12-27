@@ -54,8 +54,10 @@ async def test_generate_validates_json_schema_response_and_sends_strict_format()
 @pytest.mark.asyncio
 async def test_generate_rejects_schema_invalid_provider_response() -> None:
     secret_value = "private-response-value"
+    request_bodies: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        request_bodies.append(json.loads(request.content))
         return httpx.Response(
             200,
             json={
@@ -72,6 +74,14 @@ async def test_generate_rejects_schema_invalid_provider_response() -> None:
 
     assert secret_value not in str(exc_info.value)
     assert all(secret_value not in issue for issue in exc_info.value.issues)
+    assert exc_info.value.attempts == 3
+    assert len(request_bodies) == 3
+    retry_messages = request_bodies[1]["messages"]
+    assert retry_messages[-2] == {
+        "role": "assistant",
+        "content": '{"label":"private-response-value","extra":true}',
+    }
+    assert "additionalProperties" in retry_messages[-1]["content"]
 
 
 @pytest.mark.asyncio

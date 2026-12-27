@@ -20,7 +20,7 @@ from unified_ai_client.models import (
     GenerationResponse,
     TextDelta,
 )
-from unified_ai_client.structured_output import validate_structured_output
+from unified_ai_client.structured_retry import generate_with_json_schema_repair
 
 
 class OpenAICompatibleClient:
@@ -71,7 +71,11 @@ class OpenAICompatibleClient:
             await self._http_client.aclose()
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
-        """Return a completed response from a non-streaming request."""
+        """Return a schema-validated response, repairing invalid structured output."""
+        return await generate_with_json_schema_repair(request, self._generate_once)
+
+    async def _generate_once(self, request: GenerationRequest) -> GenerationResponse:
+        """Perform one non-streaming provider request."""
         self._ensure_open()
         try:
             response = await self._http_client.post(
@@ -89,7 +93,7 @@ class OpenAICompatibleClient:
             payload = response.json()
         except (json.JSONDecodeError, ValueError) as error:
             raise ProviderError("The OpenAI-compatible endpoint returned invalid JSON.") from error
-        return self._parse_completion(payload, request)
+        return self._parse_completion(payload)
 
     async def stream(
         self, request: GenerationRequest
@@ -210,7 +214,7 @@ class OpenAICompatibleClient:
         )
 
     @staticmethod
-    def _parse_completion(payload: object, request: GenerationRequest) -> GenerationResponse:
+    def _parse_completion(payload: object) -> GenerationResponse:
         if not isinstance(payload, dict):
             raise ProviderError("The OpenAI-compatible endpoint returned an invalid response.")
         choices = payload.get("choices")
@@ -236,8 +240,6 @@ class OpenAICompatibleClient:
             raise UnsupportedFeatureError(
                 "OpenAI-compatible tool calls are not supported by this client yet."
             )
-        if request.json_schema is not None:
-            validate_structured_output(content, request.json_schema.schema)
         return GenerationResponse(text=content, finish_reason=reason)
 
     @staticmethod

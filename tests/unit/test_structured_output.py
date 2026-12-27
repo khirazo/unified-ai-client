@@ -2,7 +2,15 @@
 
 import pytest
 
-from unified_ai_client import ConfigurationError, JsonSchemaFormat, StructuredOutputValidationError
+from unified_ai_client import (
+    ConfigurationError,
+    GenerationRequest,
+    GenerationResponse,
+    JsonSchemaFormat,
+    Message,
+    StructuredOutputValidationError,
+)
+from unified_ai_client.structured_retry import generate_with_json_schema_repair
 from unified_ai_client.structured_output import validate_structured_output
 
 
@@ -70,3 +78,68 @@ def test_json_schema_format_rejects_unsupported_dialect() -> None:
             name="wrong-dialect",
             schema={"$schema": "https://json-schema.org/draft/2019-09/schema", "type": "object"},
         )
+
+
+@pytest.mark.asyncio
+async def test_repair_loop_returns_only_schema_valid_response() -> None:
+    request = GenerationRequest(
+        model="agent-model",
+        messages=(Message("user", "Return a label."),),
+        json_schema=JsonSchemaFormat(
+            name="label",
+            schema={"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]},
+        ),
+    )
+    responses = iter(("not-json", '{"label":"ready"}'))
+    attempts: list[GenerationRequest] = []
+
+    async def generate_attempt(attempt_request: GenerationRequest) -> GenerationResponse:
+        attempts.append(attempt_request)
+        return GenerationResponse(next(responses), "end_turn")
+
+    response = await generate_with_json_schema_repair(request, generate_attempt)
+
+    assert response.text == '{"label":"ready"}'
+    assert len(attempts) == 2
+    assert attempts[1].messages[:-2] == request.messages
+    assert attempts[1].messages[-2].role == "assistant"
+    assert attempts[1].messages[-2].content == "not-json"
+    assert "invalid JSON" in attempts[1].messages[-1].content
+    assert attempts[1].model == request.model
+    assert attempts[1].json_schema == request.json_schema
+
+
+@pytest.mark.asyncio
+async def test_repair_loop_raises_after_maximum_attempts() -> None:
+    request = GenerationRequest(
+        model="agent-model",
+        messages=(Message("user", "Return a label."),),
+        json_schema=JsonSchemaFormat(name="object", schema={"type": "object"}),
+    )
+    attempt_count = 0
+
+    async def generate_attempt(attempt_request: GenerationRequest) -> GenerationResponse:
+        nonlocal attempt_count
+        attempt_count += 1
+        return GenerationResponse("still not JSON", "end_turn")
+
+    with pytest.raises(StructuredOutputValidationError) as exc_info:
+        await generate_with_json_schema_repair(request, generate_attempt, max_retries=2)
+
+    assert attempt_count == 3
+    assert exc_info.value.attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_repair_loop_does_not_call_provider_for_invalid_retry_limit() -> None:
+    request = GenerationRequest(
+        model="agent-model",
+        messages=(Message("user", "Return an object."),),
+        json_schema=JsonSchemaFormat(name="object", schema={"type": "object"}),
+    )
+
+    async def generate_attempt(attempt_request: GenerationRequest) -> GenerationResponse:
+        raise AssertionError("The provider should not be called.")
+
+    with pytest.raises(ConfigurationError, match="max_retries"):
+        await generate_with_json_schema_repair(request, generate_attempt, max_retries=11)
