@@ -1,0 +1,224 @@
+"""SIWC Responses adapter behavior with an in-memory HTTP transport."""
+
+import json
+
+import httpx
+import pytest
+
+from unified_ai_client import (
+    AuthenticationError,
+    GenerationCompleted,
+    GenerationRequest,
+    JsonSchemaFormat,
+    Message,
+    ProviderError,
+    ProviderRefusalError,
+    TextDelta,
+    UnsupportedFeatureError,
+)
+from unified_ai_client.providers.siwc import SIWCResponsesClient
+
+
+class FakeAuthenticator:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def access_token(self) -> str:
+        self.calls += 1
+        return "private-access-token"
+
+
+def _event(kind: str, **values: object) -> bytes:
+    return f"data: {json.dumps({'type': kind, **values})}\n\n".encode()
+
+
+def _stream(*events: bytes) -> bytes:
+    return b"".join(events)
+
+
+@pytest.mark.asyncio
+async def test_generate_uses_non_stored_streaming_responses_contract() -> None:
+    captured: dict[str, object] = {}
+    auth = FakeAuthenticator()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["request"] = request
+        return httpx.Response(
+            200,
+            content=_stream(
+                _event("response.output_text.delta", delta="Hello"),
+                _event("response.completed"),
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("system", "Be concise."), Message("user", "Say hello.")),
+    )
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        response = await client.generate(request)
+
+    assert response.text == "Hello"
+    assert auth.calls == 1
+    sent = captured["request"]
+    assert sent.url == "https://api.openai.com/v1/responses"
+    assert sent.headers["authorization"] == "Bearer private-access-token"
+    payload = json.loads(sent.content)
+    assert payload["instructions"] == "Be concise."
+    assert payload["input"] == [
+        {"role": "user", "content": [{"type": "input_text", "text": "Say hello."}]}
+    ]
+    assert payload["store"] is False
+    assert payload["stream"] is True
+
+
+@pytest.mark.asyncio
+async def test_stream_yields_text_deltas_and_completion() -> None:
+    auth = FakeAuthenticator()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=_stream(
+                _event("response.output_text.delta", delta="one"),
+                _event("response.output_text.delta", delta=" two"),
+                _event("response.completed"),
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        events = [event async for event in client.stream(_request())]
+
+    assert events == [TextDelta("one"), TextDelta(" two"), GenerationCompleted("completed")]
+
+
+@pytest.mark.asyncio
+async def test_structured_output_retries_and_returns_only_valid_json() -> None:
+    calls = 0
+    captured: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        captured.append(json.loads(request.content))
+        output = "invalid" if calls == 1 else '{"label":"ok"}'
+        return httpx.Response(
+            200,
+            content=_stream(
+                _event("response.output_text.delta", delta=output),
+                _event("response.completed"),
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    auth = FakeAuthenticator()
+    async with SIWCResponsesClient(
+        auth,
+        http_client=http_client,
+        json_schema_max_retries=1,
+    ) as client:
+        response = await client.generate(_request(schema=True))
+
+    assert response.text == '{"label":"ok"}'
+    assert calls == 2
+    assert captured[0]["store"] is False
+    assert captured[0]["text"]["format"]["strict"] is True
+    assert "invalid" in captured[1]["input"][-1]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_schema_streaming_is_rejected_before_token_lookup() -> None:
+    auth = FakeAuthenticator()
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200)))
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="streaming"):
+            async for _event in client.stream(_request(schema=True)):
+                pass
+    assert auth.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("events", "error_type"),
+    [
+        ((_event("response.incomplete"),), ProviderError),
+        ((_event("response.failed"),), ProviderError),
+        ((_event("error"),), ProviderError),
+        ((_event("response.refusal.delta", delta="No."),), ProviderRefusalError),
+    ],
+)
+async def test_failed_or_incomplete_response_is_not_success(
+    events: tuple[bytes, ...],
+    error_type: type[Exception],
+) -> None:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200,
+                content=_stream(*events),
+                headers={"content-type": "text/event-stream"},
+            )
+        )
+    )
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        with pytest.raises(error_type):
+            await client.generate(_request())
+
+
+@pytest.mark.asyncio
+async def test_model_catalog_filters_non_display_models() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://api.openai.com/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"slug": "visible", "display_name": "Visible", "visibility": "list"},
+                    {"slug": "hidden", "display_name": "Hidden", "visibility": "private"},
+                ]
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        models = await client.list_models()
+
+    assert [(model.slug, model.display_name) for model in models] == [("visible", "Visible")]
+
+
+@pytest.mark.asyncio
+async def test_authentication_failure_is_classified_without_exposing_token() -> None:
+    auth = FakeAuthenticator()
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(401, text="private body"))
+    )
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        with pytest.raises(AuthenticationError) as exc_info:
+            await client.generate(_request())
+    assert "private" not in str(exc_info.value)
+    assert "private-access-token" not in repr(client)
+
+
+def _request(*, schema: bool = False) -> GenerationRequest:
+    return GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Return a label."),),
+        json_schema=(
+            JsonSchemaFormat(
+                "label",
+                {
+                    "type": "object",
+                    "properties": {"label": {"type": "string"}},
+                    "required": ["label"],
+                    "additionalProperties": False,
+                },
+            )
+            if schema
+            else None
+        ),
+    )

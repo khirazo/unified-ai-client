@@ -1,6 +1,6 @@
 # Library quickstart
 
-The initial `unified_ai_client` package provides an asynchronous OpenAI-compatible Chat Completions adapter.
+The `unified_ai_client` package provides asynchronous adapters for OpenAI-compatible Chat Completions APIs, ACP agents, and Sign in with ChatGPT (SIWC).
 
 ## Install for development
 
@@ -76,6 +76,48 @@ async with AcpClient(
 
 The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are cancelled by default. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and tool-enabled streaming are not supported.
 
+## Sign in with ChatGPT
+
+Install the optional credential and token-validation dependencies:
+
+```bash
+uv sync --extra siwc
+```
+
+Create one authenticator for the consuming application. `app_id` must stay stable for that application, and `app_name` is shown during first-time registration. The authenticator opens the system browser and stores credentials in a supported OS credential manager.
+
+```python
+import asyncio
+
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import SIWCAuthenticator, SIWCResponsesClient
+
+
+async def main() -> None:
+    auth = SIWCAuthenticator(
+        app_id="com.example.translation-tool",
+        app_name="Translation Tool",
+    )
+    account = await auth.status()
+    if account is None:
+        account = await auth.login()
+        print(f"Signed in as {account.email or 'ChatGPT account'}")
+
+    async with SIWCResponsesClient(auth) as client:
+        response = await client.generate(
+            GenerationRequest(
+                model="model-slug-from-account-catalog",
+                messages=(Message("user", "Reply with a short greeting."),),
+            )
+        )
+        print(response.text)
+
+
+asyncio.run(main())
+```
+
+Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API; it does not use SIWC credentials with a gateway or arbitrary endpoint. It sends `store: false` and `stream: true`, and checks for explicit response completion. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and application tool calls are not supported.
+
 ## Handle an ACP application tool call
 
 ```python
@@ -144,4 +186,4 @@ If a provider still returns invalid structured output, the adapter retries with 
 - The adapter accepts text messages and returns text.
 - The OpenAI-compatible adapter does not support client-defined tool calls. A tool-enabled request or a returned tool call raises `UnsupportedFeatureError`.
 - The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
-- SIWC is not yet available in this checkout.
+- SIWC supports one local account per app ID. A supported Windows, macOS, or Linux credential manager is required; there is no plaintext fallback. Real account flows have not yet been verified on each operating system.
