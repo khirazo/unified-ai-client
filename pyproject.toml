@@ -48,6 +48,7 @@ asyncio_default_fixture_loop_scope = "function"
 
 [project.scripts]
 acpbox = "acpbox.cli:main"
+unified-ai-client = "unified_ai_client.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src", "."]

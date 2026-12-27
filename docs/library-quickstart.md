@@ -10,6 +10,18 @@ uv sync
 
 The package metadata is being converted from the inherited gateway. The repository-local environment exposes the source package for development.
 
+## Validate a configured backend from the command line
+
+The optional validation CLI reads non-secret profiles from TOML. Copy [`unified-ai-client.example.toml`](../unified-ai-client.example.toml) to `unified-ai-client.toml`, then edit the provider command, model, and endpoint. Profile-relative ACP `cwd` paths resolve from the TOML file's directory.
+
+```bash
+uv sync --extra siwc
+unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Reply with a short greeting."
+unified-ai-client ask --config unified-ai-client.toml --profile codex --prompt "Summarize this workspace." --stream
+```
+
+OpenAI-compatible API keys stay in environment variables; set the variable named by `api_key_env`. SIWC opens the system browser the first time its profile is used and stores tokens in the supported OS credential manager. The CLI prints response text to stdout and safe errors to stderr. It does not enable application tool calls.
+
 ## Generate a response
 
 ```python

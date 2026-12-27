@@ -1,0 +1,18 @@
+[profiles.local]
+provider = "openai-compatible"
+base_url = "http://localhost:1234/v1"
+model = "your-local-model"
+# Set this variable only when the endpoint requires a key.
+api_key_env = "LOCAL_LLM_API_KEY"
+
+[profiles.codex]
+provider = "acp"
+command = ["codex-acp"]
+cwd = "."
+model = "model-id-advertised-by-the-agent"
+
+[profiles.chatgpt]
+provider = "siwc"
+app_id = "com.example.validation-tool"
+app_name = "Validation Tool"
+model = "model-slug-from-account-catalog"

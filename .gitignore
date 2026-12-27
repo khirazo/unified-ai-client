@@ -5,6 +5,7 @@ __pycache__
 .pytest_cache
 .mypy_cache
 config.yaml
+unified-ai-client.toml
 .env
 build/
 dist/
