@@ -3,13 +3,13 @@ requires = ["setuptools>=61", "wheel", "setuptools-scm[toml]>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "acpbox"
+name = "unified-ai-client"
 dynamic = ["version"]
-description = "OpenAI-compatible HTTP API gateway for Agent Client Protocol (ACP) over stdio"
+description = "An embeddable asynchronous client for LLMs and AI agents"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "acpbox contributors" }]
+authors = [{ name = "Unified AI Client contributors" }]
 dependencies = [
   "fastapi>=0.115.0",
   "anyio>=4.0",
@@ -33,7 +33,7 @@ dev = [
 
 [tool.ruff]
 target-version = "py311"
-include = ["acpbox/**/*.py", "tests/**/*.py"]
+include = ["src/unified_ai_client/**/*.py", "acpbox/**/*.py", "tests/**/*.py"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
@@ -42,8 +42,8 @@ select = ["E4", "E7", "E9", "F"]
 acpbox = "acpbox.cli:main"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["acpbox*"]
+where = ["src", "."]
+include = ["unified_ai_client*", "acpbox*"]
 
 [tool.setuptools_scm]
 fallback_version = "0.0.0"

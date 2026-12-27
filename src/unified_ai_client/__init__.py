@@ -1,0 +1,33 @@
+"""Public models and client errors for Unified AI Client."""
+
+from unified_ai_client.errors import (
+    AuthenticationError,
+    ClientError,
+    ConfigurationError,
+    ProviderError,
+    ProviderRefusalError,
+    UnsupportedFeatureError,
+)
+from unified_ai_client.models import (
+    GenerationCompleted,
+    GenerationRequest,
+    GenerationResponse,
+    JsonSchemaFormat,
+    Message,
+    TextDelta,
+)
+
+__all__ = [
+    "AuthenticationError",
+    "ClientError",
+    "ConfigurationError",
+    "GenerationCompleted",
+    "GenerationRequest",
+    "GenerationResponse",
+    "JsonSchemaFormat",
+    "Message",
+    "ProviderError",
+    "ProviderRefusalError",
+    "TextDelta",
+    "UnsupportedFeatureError",
+]

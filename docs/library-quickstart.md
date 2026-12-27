@@ -1,0 +1,86 @@
+# Library quickstart
+
+The initial `unified_ai_client` package provides an asynchronous OpenAI-compatible Chat Completions adapter.
+
+## Install for development
+
+```bash
+uv sync
+```
+
+The package metadata is being converted from the inherited gateway. The repository-local environment exposes the source package for development.
+
+## Generate a response
+
+```python
+import asyncio
+
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import OpenAICompatibleClient
+
+
+async def main() -> None:
+    request = GenerationRequest(
+        model="your-model",
+        messages=(Message("user", "Reply with a short greeting."),),
+    )
+    async with OpenAICompatibleClient(
+        "http://localhost:1234/v1",
+        api_key=None,
+    ) as client:
+        response = await client.generate(request)
+        print(response.text)
+
+
+asyncio.run(main())
+```
+
+Use an API key only when the endpoint requires one. The adapter does not log the key or include provider response bodies in its errors.
+
+## Stream text
+
+```python
+from unified_ai_client import GenerationCompleted, GenerationRequest, Message, TextDelta
+
+request = GenerationRequest(
+    model="your-model",
+    messages=(Message("user", "Count from one to three."),),
+)
+
+async for event in client.stream(request):
+    if isinstance(event, TextDelta):
+        print(event.text, end="", flush=True)
+    elif isinstance(event, GenerationCompleted):
+        print(f"\nFinished: {event.finish_reason}")
+```
+
+Close the stream by leaving the `async for` loop; the HTTP response is released by the adapter. Close the client with its async context manager or `await client.aclose()`.
+
+## Request strict JSON Schema output
+
+```python
+from unified_ai_client import GenerationRequest, JsonSchemaFormat, Message
+
+request = GenerationRequest(
+    model="your-model",
+    messages=(Message("user", "Return two short labels."),),
+    json_schema=JsonSchemaFormat(
+        name="labels",
+        schema={
+            "type": "object",
+            "properties": {"items": {"type": "array", "items": {"type": "string"}}},
+            "required": ["items"],
+            "additionalProperties": False,
+        },
+    ),
+)
+```
+
+The adapter sends the schema in the endpoint's strict `response_format` field. The provider and selected model must support that schema. The library does not validate application-specific business rules in the returned text.
+
+## Current limits
+
+- The adapter accepts text messages and returns text.
+- Client-defined tool calls are not supported. A tool call returned by the endpoint raises `UnsupportedFeatureError`.
+- The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
+- SIWC and ACP adapters are not yet available in this checkout.

@@ -1,77 +1,75 @@
-# LLM via ACP - Agent Brief
+# Unified AI Client - Agent Brief
 
-LLM via ACP is an independent, unofficial OpenAI-compatible HTTP gateway (FastAPI + uvicorn) for Agent Client Protocol (ACP) agents, derived from ACPBox. It preserves the `acpbox` Python distribution, CLI, module/API names, and `ACPBOX_*` environment variables for compatibility. Each uvicorn worker starts a configurable pool of ACP agent subprocesses (OpenCode `opencode acp`, Cursor `agent acp`, Claude `claude-agent-acp`, Codex `codex-acp`) and talks newline-delimited JSON-RPC 2.0 over stdio. Clients call `/v1/models`, `/v1/chat/completions` (JSON or SSE), and `/v1/responses`; `/v1/agent/capabilities` discovers ACP session options.
+Unified AI Client is an embeddable asynchronous Python library for OpenAI-compatible APIs, ACP agents, and Sign in with ChatGPT (SIWC). The package import name is `unified_ai_client`. The former `acpbox` HTTP gateway is deprecated and is being retired; the independent `llm-via-acp` repository remains the gateway product.
 
 If `AGENTS.local.md` exists, read it for environment-specific instructions. It is local and gitignored.
 
 ## Repository Map
 
-- `acpbox/` - the package:
-  - `config.py`, `schemas.py`, `session_store.py`, `acp_stdio.py`, `_windows_job_child.py` - foundation layer, no project imports;
-  - `errors.py`, `mapping.py` - translation and error handling;
-  - `routes/` - thin FastAPI routers (models, chat, responses and sessions, agent_config);
-  - `main.py`, `cli.py` - app factory, lifespan with the per-worker ACP pool, uvicorn entrypoint.
-- `tests/` - `conftest.py` (`MockRunner`, `app`, `client`), route tests `test_*.py`, pure unit tests in `tests/unit/`.
-- `docs/` - `spec.md`, `api-mapping.md`, `acp-lifecycle.md`, `config.md`, `deployment.md`, and `upstream-specifications.md`. Consult the latter for canonical upstream specification URLs and fixed references; do not vendor upstream checkouts into this repository.
-- Operator files - `config.example.yaml`, `.env.example`, `llm-via-acp.ps1`, `llm-via-acp.sh`.
-- `.acp-workspace/` - default ACP `cwd` for local runs; its contents are gitignored.
+- `src/unified_ai_client/` - public models, errors, and provider adapters.
+- `acpbox/` - deprecated gateway source retained temporarily while reusable ACP and client-tool code is assessed and extracted.
+- `tests/` - existing legacy gateway tests. New library tests belong under `tests/unit/` and provider-specific test modules while the project transitions.
+- `docs/library-quickstart.md` - current library API and implemented features.
+- `docs/` gateway specifications - historical operator and API documentation for the deprecated gateway.
+- `.local/` - private design documents and checkpoints, separately versioned.
 
 ## Commands
 
 ```powershell
-# Setup (Python >= 3.11)
+# Install project and development dependencies
 uv sync --locked --extra dev
 
-# Full test suite
-uv run --locked -- pytest tests/ -v -m "not integration" --cov=acpbox --cov-report=term-missing
+# Run the non-integration test suite
+uv run --locked -- pytest tests/ -v -m "not integration"
 
-# Run the gateway locally on Windows
-Copy-Item config.example.yaml config.yaml
-.\llm-via-acp.ps1 --config .\config.yaml
+# Lint
+uv run --locked -- ruff check .
 ```
 
-```bash
-# Run the gateway locally on POSIX
-cp config.example.yaml config.yaml
-bash ./llm-via-acp.sh --config ./config.yaml
-```
+## Project Rules
 
-Run `ruff check .` for linting. No `pre-commit` is configured yet.
+- **BDD/TDD.** Start new behavior and bug fixes with a test for an observable outcome. Run focused checks and the full non-integration suite before reporting behavior complete.
+- **Provider-neutral core.** Keep common request, response, event, and error types independent from provider I/O. Provider adapters own protocol translation, authentication, cancellation, and resources. The active library must not import the legacy `acpbox` gateway.
+- **Explicit capability gaps.** Do not silently discard unsupported options or downgrade strict structured-output requests. Report unsupported or unverified capabilities clearly.
+- **Tool boundary.** The application owns tool execution. Initial tool-call support is ACP-only; the OpenAI-compatible adapter must reject tool-enabled requests until native support is designed and implemented. ACP agent tools and permission requests are distinct from application tool calls.
+- **SIWC boundary.** Keep Sign in with ChatGPT authentication and Responses access in the SIWC adapter. Never expose tokens or account data through repr output, logs, exceptions, or documentation.
+- **No live services in unit tests.** Use fake HTTP transports and fake ACP subprocesses. Keep real agents, OAuth accounts, API keys, and external network calls out of normal automated tests.
+- **Platform claims need evidence.** Target Windows, Linux, and macOS where practical. Record actual OS and agent-version validation separately; do not infer compatibility from fake tests.
+- **Docs with behavior.** Update library docs with public API or provider behavior changes. Mark inherited gateway documentation as legacy until its code is removed.
+- **Language.** Write source, source comments, public docs, and Git-related text in English. Write design and checkpoint documents under `.local/` in Japanese.
+- **No secrets** in the repository; credentials belong in an OS-protected credential store or process environment as appropriate.
+- **Publishing is manual and separately approved.** Do not publish tags or packages as part of ordinary changes. Define and approve a manual procedure before any release.
 
-## Non-Negotiables
+## Architecture
 
-- **BDD/TDD.** New behavior and bug fixes start with a failing test that describes the observable outcome; the full suite is green before work is reported.
-- **Layered cake.** Implement bottom-up: foundation, then translation, then routes, then composition. Routes stay thin; ACP protocol details stay in `acp_stdio.py`.
-- **Contract.** OpenAI-shaped responses are a public API; errors are always `{"error": {"code", "message", ...}}`.
-- **No real agents in tests.** Use `MockRunner`, `monkeypatch`, `tmp_path`, or a fake stdio agent script. No network, no API keys.
-- **Docs in the same change.** Behavior, config, or agent support changes update `docs/`, README, and operator samples together.
-- **English** for code comments and every agent rule file.
-- **No secrets** in the repository; keys live in `.env` or the environment.
-- **Publishing is manual and separately approved.** No GitHub Actions workflows are tracked. Merging into `main` must not publish tags, PyPI packages, or Docker images. If a release is requested, define and approve its manual procedure first; the version continues to come from git tags and must never be set by hand.
+- Keep provider-neutral requests, responses, stream events, and errors in `src/unified_ai_client/` independent of provider I/O.
+- Keep provider implementations under `src/unified_ai_client/providers/`; share only behavior that is genuinely common across providers.
+- Reject unsupported required features before sending a request whenever possible. Preserve provider differences in explicit capability behavior rather than implying identical semantics.
+- Initial strict JSON Schema support belongs in adapters that can enforce it, including OpenAI-compatible APIs and SIWC. ACP structured output is not part of the initial scope. Application-specific schemas and result validation stay in consuming applications.
+- The library reports application tool calls and accepts their results; it never executes application functions. Initial support reuses the ACP implementation. OpenAI-compatible API tool calling is out of scope and must fail explicitly when requested.
+- Do not conflate ACP agent-native tool activity or `session/request_permission` with application tool calls. Do not silently approve ACP permission requests.
+- Keep direct SIWC access separate from OpenAI-compatible API-key access. Authentication and credential lifecycle belong to their adapter boundary.
+- Retire gateway-only code in small, reviewed units. Before removing an ACP or tool component, identify reusable behavior, imports, tests, and licensing/provenance needs. The old gateway can be recovered from Git history or the independent `llm-via-acp` repository; the new library does not preserve its HTTP contract.
 
-## Detailed Rules
+## Python and asynchronous I/O
 
-`.codex/rules/` is the source of truth for detailed Codex rules. The project hook bridge in `.codex/` attaches always-on rules at session start and path-matched rules before edits.
+- Target Python 3.11 or newer and type all public functions and methods.
+- Use asynchronous provider methods. Do not block an active event loop with synchronous network, subprocess, browser, or credential-store operations.
+- Client-owned resources close with the client context manager. Injected resources remain owned by the caller.
+- Keep API credentials out of repr output, logs, exceptions, documentation, and checked-in configuration.
+- Use specific public exceptions for invalid configuration, authentication, provider failures, refusals, and unsupported features.
 
-| Topic | Codex rule | Attachment |
-|---|---|---|
-| Workflow (BDD/TDD, docs sync, final checks, rule maintenance) | `.codex/rules/workflow.md` | always |
-| Testing (layout, fixtures, fakes, isolation) | `.codex/rules/testing.md` | always |
-| Architecture (runtime invariants, layers, boundaries) | `.codex/rules/architecture.md` | always |
-| Code style (typing, async, errors, language) | `.codex/rules/code-style.md` | always |
-| Implementation order (layer by layer) | `.codex/rules/implementation-order.md` | `acpbox/**/*.py` |
-| API layer (routes, error codes, SSE) | `.codex/rules/api-layer.md` | `acpbox/routes/**/*.py`, `acpbox/main.py`, `acpbox/schemas.py`, `acpbox/errors.py` |
-| Core modules (transport, Windows job launcher, mapping, config, deployment) | `.codex/rules/core-modules.md` | `acpbox/acp_stdio.py`, `acpbox/_windows_job_child.py`, `acpbox/mapping.py`, `acpbox/config.py`, `acpbox/session_store.py`, `config.example.yaml`, `.env.example`, host launchers |
+## Tests and checks
 
-## Codex
+- Use fake HTTP transports, fake credential stores, and fake ACP subprocesses. Unit tests do not use real agents, accounts, API keys, or external networks.
+- Keep library unit tests under `tests/unit/`, with provider behavior in dedicated test modules. Retire gateway tests with the gateway code they cover and preserve or replace tests for extracted library behavior.
+- For behavior changes, check the lockfile, run relevant focused tests and the full non-integration suite, and run Ruff before reporting behavior complete.
+- Test resource cleanup, cancellation, malformed provider responses, and unsupported features at the layer that owns them.
+- Do not treat a fake agent result as proof of compatibility with Codex, Claude, or IBM Bob. Record native OS and agent-version evidence separately.
 
-Codex does not natively attach rules by glob, so `.codex/hooks.json` wires `.codex/hooks/attach_rules.py` to read `.codex/rules/*.md`:
+## Documentation and release
 
-- `SessionStart` injects every rule with `alwaysApply: true`;
-- `PreToolUse` on `apply_patch` / `Edit` / `Write` injects rules whose `globs` cover the patched files, once per rule per session.
-
-The index of rules and their attachment is in `.codex/rules.md`. Codex tracks hooks by content hash: run `/hooks` once per clone and again after any change to `.codex/hooks.json` or `.codex/hooks/attach_rules.py`. Restart the Codex session after changing a rule so SessionStart context is refreshed. The hook requires `python3`.
-
-## Maintaining Codex Rules
-
-Keep `.codex/rules/` as the only detailed-rule source. When adding, removing, renaming, or re-scoping a rule, update `.codex/rules.md` and the table above in the same change. The exact procedure is the "Codex Rule Maintenance" section of `.codex/rules/workflow.md`.
+- Update `docs/library-quickstart.md` and relevant library documentation with public behavior changes.
+- Keep docs under `.local/` in Japanese. Keep source, source comments, agent instructions, public documentation, and Git-related text in English.
+- Keep retired gateway documentation clearly labeled as legacy until its implementation is removed.
+- Publishing and release procedures remain manual and require separate approval.

@@ -1,0 +1,265 @@
+"""Asynchronous text generation through OpenAI-compatible Chat Completions APIs."""
+
+import json
+import math
+from collections.abc import AsyncGenerator, AsyncIterator
+from urllib.parse import urlsplit
+
+import httpx
+
+from unified_ai_client.errors import (
+    AuthenticationError,
+    ConfigurationError,
+    ProviderError,
+    ProviderRefusalError,
+    UnsupportedFeatureError,
+)
+from unified_ai_client.models import (
+    GenerationCompleted,
+    GenerationRequest,
+    GenerationResponse,
+    TextDelta,
+)
+
+
+class OpenAICompatibleClient:
+    """Generate text using a caller-configured OpenAI-compatible endpoint."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_key: str | None = None,
+        timeout_seconds: float = 120.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        normalized_url = base_url.rstrip("/")
+        parsed_url = urlsplit(normalized_url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+            raise ConfigurationError("base_url must be an absolute HTTP or HTTPS URL.")
+        if parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
+            raise ConfigurationError("base_url must not contain credentials, a query, or a fragment.")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ConfigurationError("timeout_seconds must be a finite positive number.")
+
+        self._base_url = normalized_url
+        self._api_key = api_key
+        self._http_client = http_client or httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_seconds),
+            trust_env=True,
+        )
+        self._owns_http_client = http_client is None
+        self._closed = False
+
+    def __repr__(self) -> str:
+        return f"OpenAICompatibleClient(base_url={self._base_url!r})"
+
+    async def __aenter__(self) -> "OpenAICompatibleClient":
+        self._ensure_open()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the HTTP client when this adapter created it."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._owns_http_client:
+            await self._http_client.aclose()
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        """Return a completed response from a non-streaming request."""
+        self._ensure_open()
+        try:
+            response = await self._http_client.post(
+                f"{self._base_url}/chat/completions",
+                headers=self._headers(),
+                json=self._request_body(request, stream=False),
+            )
+        except httpx.TimeoutException as error:
+            raise ProviderError("The OpenAI-compatible request timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not connect to the OpenAI-compatible endpoint.") from error
+
+        self._raise_for_status(response)
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError) as error:
+            raise ProviderError("The OpenAI-compatible endpoint returned invalid JSON.") from error
+        return self._parse_completion(payload)
+
+    async def stream(
+        self, request: GenerationRequest
+    ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
+        """Yield text fragments followed by one successful completion event."""
+        self._ensure_open()
+        try:
+            async with self._http_client.stream(
+                "POST",
+                f"{self._base_url}/chat/completions",
+                headers=self._headers(),
+                json=self._request_body(request, stream=True),
+            ) as response:
+                self._raise_for_status(response)
+                finish_reason: str | None = None
+                received_done = False
+                async for data in self._sse_data(response):
+                    if data == "[DONE]":
+                        received_done = True
+                        break
+                    event = self._parse_event(data)
+                    choices = event.get("choices")
+                    if not isinstance(choices, list):
+                        if "error" in event:
+                            raise ProviderError("The OpenAI-compatible endpoint reported an error.")
+                        continue
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, dict):
+                        raise ProviderError("The OpenAI-compatible stream contained an invalid choice.")
+                    delta = choice.get("delta", {})
+                    if not isinstance(delta, dict):
+                        raise ProviderError("The OpenAI-compatible stream contained an invalid delta.")
+                    if delta.get("tool_calls") or delta.get("function_call"):
+                        raise UnsupportedFeatureError(
+                            "OpenAI-compatible tool calls are not supported by this client yet."
+                        )
+                    if delta.get("refusal"):
+                        raise ProviderRefusalError("The OpenAI-compatible endpoint refused the request.")
+                    content = delta.get("content")
+                    if content is not None:
+                        if not isinstance(content, str):
+                            raise UnsupportedFeatureError(
+                                "Only text content is supported by this client."
+                            )
+                        if content:
+                            yield TextDelta(content)
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        if not isinstance(reason, str):
+                            raise ProviderError("The OpenAI-compatible stream had an invalid finish reason.")
+                        if reason in {"tool_calls", "function_call"}:
+                            raise UnsupportedFeatureError(
+                                "OpenAI-compatible tool calls are not supported by this client yet."
+                            )
+                        finish_reason = reason
+                if not received_done:
+                    raise ProviderError("The OpenAI-compatible stream ended before [DONE].")
+                if finish_reason is None:
+                    raise ProviderError("The OpenAI-compatible stream ended without a finish reason.")
+                yield GenerationCompleted(finish_reason)
+        except (
+            AuthenticationError,
+            ConfigurationError,
+            ProviderError,
+            ProviderRefusalError,
+            UnsupportedFeatureError,
+        ):
+            raise
+        except httpx.TimeoutException as error:
+            raise ProviderError("The OpenAI-compatible stream timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not read the OpenAI-compatible stream.") from error
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    @staticmethod
+    def _request_body(request: GenerationRequest, *, stream: bool) -> dict[str, object]:
+        body: dict[str, object] = {
+            "model": request.model,
+            "messages": [
+                {"role": message.role, "content": message.content}
+                for message in request.messages
+            ],
+            "stream": stream,
+        }
+        if request.json_schema is not None:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": request.json_schema.name,
+                    "strict": True,
+                    "schema": request.json_schema.schema,
+                },
+            }
+        return body
+
+    @staticmethod
+    def _raise_for_status(response: httpx.Response) -> None:
+        if response.is_success:
+            return
+        if response.status_code in {401, 403}:
+            raise AuthenticationError(
+                f"The OpenAI-compatible endpoint rejected authentication with HTTP {response.status_code}."
+            )
+        raise ProviderError(
+            f"The OpenAI-compatible endpoint returned HTTP {response.status_code}.",
+            status_code=response.status_code,
+        )
+
+    @staticmethod
+    def _parse_completion(payload: object) -> GenerationResponse:
+        if not isinstance(payload, dict):
+            raise ProviderError("The OpenAI-compatible endpoint returned an invalid response.")
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ProviderError("The OpenAI-compatible response did not contain a completion choice.")
+        choice = choices[0]
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise ProviderError("The OpenAI-compatible response did not contain a message.")
+        if message.get("tool_calls") or message.get("function_call"):
+            raise UnsupportedFeatureError(
+                "OpenAI-compatible tool calls are not supported by this client yet."
+            )
+        if message.get("refusal"):
+            raise ProviderRefusalError("The OpenAI-compatible endpoint refused the request.")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise UnsupportedFeatureError("Only text content is supported by this client.")
+        reason = choice.get("finish_reason")
+        if reason is not None and not isinstance(reason, str):
+            raise ProviderError("The OpenAI-compatible response had an invalid finish reason.")
+        if reason in {"tool_calls", "function_call"}:
+            raise UnsupportedFeatureError(
+                "OpenAI-compatible tool calls are not supported by this client yet."
+            )
+        return GenerationResponse(text=content, finish_reason=reason)
+
+    @staticmethod
+    async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:
+        data_lines: list[str] = []
+        async for line in response.aiter_lines():
+            if not line:
+                if data_lines:
+                    yield "\n".join(data_lines)
+                    data_lines.clear()
+                continue
+            if line.startswith(":"):
+                continue
+            field, separator, value = line.partition(":")
+            if separator and field == "data":
+                data_lines.append(value[1:] if value.startswith(" ") else value)
+        if data_lines:
+            yield "\n".join(data_lines)
+
+    @staticmethod
+    def _parse_event(data: str) -> dict[str, object]:
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError as error:
+            raise ProviderError("The OpenAI-compatible stream contained invalid JSON.") from error
+        if not isinstance(payload, dict):
+            raise ProviderError("The OpenAI-compatible stream contained an invalid event.")
+        return payload
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise ConfigurationError("The OpenAI-compatible client is closed.")

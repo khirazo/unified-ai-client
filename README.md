@@ -1,4 +1,16 @@
-# LLM via ACP
+# Unified AI Client
+
+An embeddable asynchronous Python client for OpenAI-compatible APIs, Agent Client Protocol (ACP) agents, and Sign in with ChatGPT (SIWC).
+
+The project is being extracted from the LLM via ACP gateway. New library development happens in the `unified_ai_client` package. The old `acpbox` gateway CLI is deprecated; use the independent `llm-via-acp` repository when you need the HTTP gateway.
+
+The first implemented adapter supports text generation, streaming, and strict JSON Schema output through OpenAI-compatible Chat Completions endpoints. ACP and SIWC adapters are planned for the initial library release. Client-defined tool calls are not yet supported by the OpenAI-compatible adapter.
+
+See the [library quickstart](docs/library-quickstart.md) for the new package API.
+
+## Legacy ACPBox gateway
+
+The remaining sections document the gateway inherited from the source repository. They describe the deprecated `acpbox` application while it is being retired and do not define the new library API.
 
 OpenAI-compatible HTTP API that acts as a **gateway to the Agent Client Protocol (ACP)**. Clients use the usual OpenAI endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/responses`); each **uvicorn** worker maintains a configurable pool of ACP processes over **stdio** (JSON-RPC).
 
@@ -47,7 +59,7 @@ sequenceDiagram
 
 ### Install
 
-The compatible distribution name and command remain **`acpbox`** (uvicorn-driven server, see `pyproject.toml`). Publishing is disabled until an operator explicitly approves a release.
+The inherited gateway command remains **`acpbox`** during the retirement period and prints a deprecation warning. It is no longer the library's primary interface. Publishing is disabled until an operator explicitly approves a release.
 
 LLM via ACP currently pins `agent-client-protocol` to 0.8.1, the SDK version covered by its transport tests. Newer SDK versions require compatibility validation before upgrading.
 
