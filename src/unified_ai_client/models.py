@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from unified_ai_client.errors import ConfigurationError
+from unified_ai_client.structured_output import check_json_schema
 
 MessageRole = Literal["system", "developer", "user", "assistant"]
 
@@ -46,6 +47,7 @@ class JsonSchemaFormat:
             )
         except (TypeError, ValueError) as error:
             raise ConfigurationError("JSON Schema must contain only JSON values.") from error
+        check_json_schema(normalized)
         object.__setattr__(self, "schema", normalized)
 
 

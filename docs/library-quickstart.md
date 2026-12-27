@@ -76,7 +76,7 @@ request = GenerationRequest(
 )
 ```
 
-The adapter sends the schema in the endpoint's strict `response_format` field. The provider and selected model must support that schema. The library does not validate application-specific business rules in the returned text.
+The adapter sends the schema in the endpoint's strict `response_format` field, then checks that the returned text parses as JSON and satisfies the schema locally. The provider and selected model must support that schema. The library does not validate application-specific business rules in the returned text. Schema-constrained requests are non-streaming in this initial adapter.
 
 ## Current limits
 

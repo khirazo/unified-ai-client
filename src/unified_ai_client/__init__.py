@@ -6,6 +6,7 @@ from unified_ai_client.errors import (
     ConfigurationError,
     ProviderError,
     ProviderRefusalError,
+    StructuredOutputValidationError,
     UnsupportedFeatureError,
 )
 from unified_ai_client.models import (
@@ -28,6 +29,7 @@ __all__ = [
     "Message",
     "ProviderError",
     "ProviderRefusalError",
+    "StructuredOutputValidationError",
     "TextDelta",
     "UnsupportedFeatureError",
 ]

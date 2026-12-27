@@ -27,3 +27,11 @@ class ProviderError(ClientError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class StructuredOutputValidationError(ProviderError):
+    """A provider response was not valid JSON matching the requested schema."""
+
+    def __init__(self, issues: tuple[str, ...]) -> None:
+        super().__init__("Structured output did not satisfy the requested JSON Schema.")
+        self.issues = issues

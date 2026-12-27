@@ -20,6 +20,7 @@ from unified_ai_client.models import (
     GenerationResponse,
     TextDelta,
 )
+from unified_ai_client.structured_output import validate_structured_output
 
 
 class OpenAICompatibleClient:
@@ -88,13 +89,17 @@ class OpenAICompatibleClient:
             payload = response.json()
         except (json.JSONDecodeError, ValueError) as error:
             raise ProviderError("The OpenAI-compatible endpoint returned invalid JSON.") from error
-        return self._parse_completion(payload)
+        return self._parse_completion(payload, request)
 
     async def stream(
         self, request: GenerationRequest
     ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
         """Yield text fragments followed by one successful completion event."""
         self._ensure_open()
+        if request.json_schema is not None:
+            raise UnsupportedFeatureError(
+                "JSON Schema-constrained requests are not supported in streaming mode."
+            )
         try:
             async with self._http_client.stream(
                 "POST",
@@ -205,7 +210,7 @@ class OpenAICompatibleClient:
         )
 
     @staticmethod
-    def _parse_completion(payload: object) -> GenerationResponse:
+    def _parse_completion(payload: object, request: GenerationRequest) -> GenerationResponse:
         if not isinstance(payload, dict):
             raise ProviderError("The OpenAI-compatible endpoint returned an invalid response.")
         choices = payload.get("choices")
@@ -231,6 +236,8 @@ class OpenAICompatibleClient:
             raise UnsupportedFeatureError(
                 "OpenAI-compatible tool calls are not supported by this client yet."
             )
+        if request.json_schema is not None:
+            validate_structured_output(content, request.json_schema.schema)
         return GenerationResponse(text=content, finish_reason=reason)
 
     @staticmethod
