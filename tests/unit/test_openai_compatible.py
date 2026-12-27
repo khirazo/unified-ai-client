@@ -10,6 +10,7 @@ from unified_ai_client import (
     JsonSchemaFormat,
     Message,
     StructuredOutputValidationError,
+    ToolDefinition,
     UnsupportedFeatureError,
 )
 from unified_ai_client.providers import OpenAICompatibleClient
@@ -130,6 +131,51 @@ async def test_stream_rejects_schema_request_before_opening_http_request() -> No
     async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
         with pytest.raises(UnsupportedFeatureError, match="not supported in streaming mode"):
             async for _ in client.stream(_request()):
+                pass
+
+    assert not request_started
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_rejects_application_tools_before_http_request() -> None:
+    request_started = False
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_started
+        request_started = True
+        return httpx.Response(200, json={})
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object"}),),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="tool"):
+            await client.generate(request)
+
+    assert not request_started
+
+
+@pytest.mark.asyncio
+async def test_openai_stream_rejects_application_tools_before_http_request() -> None:
+    request_started = False
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_started
+        request_started = True
+        return httpx.Response(200, text="")
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object"}),),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="tool"):
+            async for _event in client.stream(request):
                 pass
 
     assert not request_started

@@ -74,7 +74,46 @@ async with AcpClient(
     response = await client.generate(request)
 ```
 
-The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are cancelled by default. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and application-defined tool calls are not implemented by this initial adapter.
+The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are cancelled by default. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and tool-enabled streaming are not supported.
+
+## Handle an ACP application tool call
+
+```python
+from unified_ai_client import GenerationRequest, Message, ToolDefinition
+
+request = GenerationRequest(
+    model="model-id-advertised-by-the-agent",
+    messages=(Message("user", "Look up the current project title."),),
+    tools=(
+        ToolDefinition(
+            "lookup_title",
+            {
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+                "required": ["key"],
+                "additionalProperties": False,
+            },
+        ),
+    ),
+)
+
+response = await client.generate(request)
+if response.tool_calls:
+    call = response.tool_calls[0]
+    result_text = await application_lookup(call.arguments)
+    follow_up = GenerationRequest(
+        model=request.model,
+        tools=request.tools,
+        messages=request.messages
+        + (
+            Message("assistant", None, tool_calls=(call,)),
+            Message("tool", result_text, tool_call_id=call.id),
+        ),
+    )
+    response = await client.generate(follow_up)
+```
+
+The library validates the returned tool name and arguments against the supplied schema. The application executes the tool and sends its result in a matching `tool` message. This initial ACP implementation supports at most one tool call per response, uses a prompt-mediated format, and does not support tool calls through the OpenAI-compatible adapter.
 
 ## Request strict JSON Schema output
 
@@ -103,6 +142,6 @@ If a provider still returns invalid structured output, the adapter retries with 
 ## Current limits
 
 - The adapter accepts text messages and returns text.
-- Client-defined tool calls are not supported. A tool call returned by the endpoint raises `UnsupportedFeatureError`.
+- The OpenAI-compatible adapter does not support client-defined tool calls. A tool-enabled request or a returned tool call raises `UnsupportedFeatureError`.
 - The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
 - SIWC is not yet available in this checkout.

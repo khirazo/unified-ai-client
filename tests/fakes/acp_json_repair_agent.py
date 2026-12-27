@@ -71,11 +71,14 @@ for line in sys.stdin:
             )
             continue
         always_invalid = os.environ.get("FAKE_ACP_ALWAYS_INVALID") == "1"
-        response_text = (
-            "invalid json"
-            if always_invalid or prompt_count == 1
-            else '{"label":"ready"}'
-        )
+        if os.environ.get("FAKE_ACP_TOOL_CALL") == "1":
+            response_text = '<tool_call>{"name":"lookup","arguments":{"key":"title"}}</tool_call>'
+        else:
+            response_text = (
+                "invalid json"
+                if always_invalid or prompt_count == 1
+                else '{"label":"ready"}'
+            )
         send(
             {
                 "jsonrpc": "2.0",

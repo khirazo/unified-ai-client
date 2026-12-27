@@ -15,6 +15,8 @@ from unified_ai_client.models import (
     GenerationResponse,
     JsonSchemaFormat,
     Message,
+    ToolCall,
+    ToolDefinition,
     TextDelta,
 )
 
@@ -30,6 +32,8 @@ __all__ = [
     "ProviderError",
     "ProviderRefusalError",
     "StructuredOutputValidationError",
+    "ToolCall",
+    "ToolDefinition",
     "TextDelta",
     "UnsupportedFeatureError",
 ]

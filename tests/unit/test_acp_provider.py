@@ -14,6 +14,9 @@ from unified_ai_client import (
     JsonSchemaFormat,
     Message,
     StructuredOutputValidationError,
+    ProviderError,
+    ToolDefinition,
+    ToolCall,
     TextDelta,
     UnsupportedFeatureError,
 )
@@ -174,3 +177,120 @@ async def test_closing_acp_stream_terminates_agent_descendants(tmp_path: Path) -
 
     await asyncio.sleep(1.0)
     assert not marker_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_acp_returns_validated_tool_call_without_executing_it(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(
+        model="fake-agent",
+        messages=(Message("user", "Look up the title."),),
+        tools=(
+            ToolDefinition(
+                "lookup",
+                {
+                    "type": "object",
+                    "properties": {"key": {"type": "string"}},
+                    "required": ["key"],
+                    "additionalProperties": False,
+                },
+                "Look up a value.",
+            ),
+        ),
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_TOOL_CALL": "1",
+        },
+    ) as client:
+        response = await client.generate(request)
+
+    assert response.text == ""
+    assert response.finish_reason == "tool_calls"
+    assert len(response.tool_calls) == 1
+    call = response.tool_calls[0]
+    assert isinstance(call, ToolCall)
+    assert call.name == "lookup"
+    assert call.arguments == {"key": "title"}
+    assert [message.role for message in request.messages] == ["user"]
+
+
+@pytest.mark.asyncio
+async def test_acp_tool_result_can_be_sent_in_followup_generation(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    tool = ToolDefinition("lookup", {"type": "object"})
+    call = ToolCall("call-1", "lookup", {"key": "title"})
+    request = GenerationRequest(
+        model="fake-agent",
+        messages=(
+            Message("user", "Look up the title."),
+            Message("assistant", None, tool_calls=(call,)),
+            Message("tool", "The title is Example.", tool_call_id=call.id),
+        ),
+        tools=(tool,),
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+    ) as client:
+        response = await client.generate(request)
+
+    assert response.tool_calls == ()
+    assert response.text == "invalid json"
+    messages = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    prompt = next(message for message in messages if message.get("method") == "session/prompt")
+    prompt_text = prompt["params"]["prompt"][0]["text"]
+    assert "call-1" in prompt_text
+    assert "The title is Example." in prompt_text
+
+
+@pytest.mark.asyncio
+async def test_acp_rejects_tool_call_when_tool_choice_is_none(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(
+        model="fake-agent",
+        messages=(Message("user", "Answer normally."),),
+        tools=(ToolDefinition("lookup", {"type": "object"}),),
+        tool_choice="none",
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "acp-trace.jsonl"),
+            "FAKE_ACP_TOOL_CALL": "1",
+        },
+    ) as client:
+        with pytest.raises(ProviderError, match="tool_choice"):
+            await client.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_acp_stream_rejects_tool_requests_before_launch(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(
+        model="fake-agent",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object"}),),
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+    ) as client:
+        with pytest.raises(UnsupportedFeatureError, match="streaming"):
+            async for _event in client.stream(request):
+                pass
+
+    assert not trace_path.exists()

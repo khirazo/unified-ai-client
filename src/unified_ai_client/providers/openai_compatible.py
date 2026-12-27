@@ -78,6 +78,8 @@ class OpenAICompatibleClient:
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a schema-validated response, repairing invalid structured output."""
+        self._ensure_open()
+        self._ensure_tools_supported(request)
         return await generate_with_json_schema_repair(
             request,
             self._generate_once,
@@ -110,6 +112,7 @@ class OpenAICompatibleClient:
     ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
         """Yield text fragments followed by one successful completion event."""
         self._ensure_open()
+        self._ensure_tools_supported(request)
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained requests are not supported in streaming mode."
@@ -282,3 +285,10 @@ class OpenAICompatibleClient:
     def _ensure_open(self) -> None:
         if self._closed:
             raise ConfigurationError("The OpenAI-compatible client is closed.")
+
+    @staticmethod
+    def _ensure_tools_supported(request: GenerationRequest) -> None:
+        if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
+            raise UnsupportedFeatureError(
+                "Application tool calls are not supported by the OpenAI-compatible adapter yet."
+            )

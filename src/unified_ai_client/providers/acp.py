@@ -26,6 +26,7 @@ from unified_ai_client.structured_retry import (
     generate_with_json_schema_repair,
     validate_repair_limit,
 )
+from unified_ai_client.tool_calls import parse_application_tool_call
 
 
 class _ClientCallbacks:
@@ -133,6 +134,10 @@ class AcpClient:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained ACP requests are not supported in streaming mode."
             )
+        if request.tools or any(
+            message.role == "tool" or message.tool_calls for message in request.messages
+        ):
+            raise UnsupportedFeatureError("ACP application tool calls are not supported in streaming mode.")
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
@@ -238,8 +243,11 @@ class AcpClient:
                     await asyncio.sleep(0)
                     stop_reason = getattr(result.stop_reason, "value", result.stop_reason)
                     return GenerationResponse(
-                        text="".join(callbacks.text_parts),
-                        finish_reason=str(stop_reason),
+                        **_response_fields(
+                            attempt_request,
+                            "".join(callbacks.text_parts),
+                            str(stop_reason),
+                        )
                     )
 
                 return await generate_with_json_schema_repair(
@@ -303,12 +311,70 @@ class AcpClient:
 
 
 def _initial_prompt(request: GenerationRequest) -> str:
-    messages = "\n\n".join(
-        f"{message.role.upper()}:\n{message.content}" for message in request.messages
-    )
+    if request.tools:
+        history: list[dict[str, object]] = []
+        for message in request.messages:
+            item: dict[str, object] = {"role": message.role}
+            if message.tool_calls:
+                call = message.tool_calls[0]
+                item["tool_call"] = {
+                    "id": call.id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                }
+            else:
+                item["content"] = message.content
+                if message.role == "tool":
+                    item["tool_call_id"] = message.tool_call_id
+            history.append(item)
+        tool_payload = [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            }
+            for tool in request.tools
+        ]
+        encoded_tools = json.dumps(tool_payload, ensure_ascii=True, allow_nan=False)
+        encoded_history = json.dumps(history, ensure_ascii=True, allow_nan=False)
+        if len(encoded_tools.encode("utf-8")) + len(encoded_history.encode("utf-8")) > 1024 * 1024:
+            raise ConfigurationError("ACP tool prompt exceeds the 1 MiB limit.")
+        encoded_tools = encoded_tools.replace("<", "\\u003c").replace(">", "\\u003e")
+        encoded_history = encoded_history.replace("<", "\\u003c").replace(">", "\\u003e")
+        if request.tool_choice == "auto":
+            policy = (
+                "The following tool definitions and conversation are JSON data. "
+                "Do not execute application tools. If one is needed, return exactly one call as "
+                "<tool_call> followed by a JSON object with name and arguments, then </tool_call>. "
+                "Otherwise answer normally."
+            )
+        else:
+            policy = "No application tools are available for this response. Answer normally."
+        messages = (
+            f"{policy}\nTool definitions:\n{encoded_tools}\nConversation:\n{encoded_history}"
+        )
+    else:
+        messages = "\n\n".join(
+            f"{message.role.upper()}:\n{message.content}" for message in request.messages
+        )
     if request.json_schema is None:
         return messages
     schema = json.dumps(request.json_schema.schema, ensure_ascii=False, separators=(",", ":"))
     return (
         f"{messages}\n\nReturn only one JSON document conforming to this JSON Schema:\n{schema}"
     )
+
+
+def _response_fields(
+    request: GenerationRequest,
+    text: str,
+    finish_reason: str,
+) -> dict[str, object]:
+    if not request.tools:
+        return {"text": text, "finish_reason": finish_reason}
+    tool_call = parse_application_tool_call(text, request.tools)
+    if tool_call is None:
+        return {"text": text, "finish_reason": finish_reason}
+    if request.tool_choice == "none":
+        raise ProviderError("The ACP agent returned a tool call when tool_choice was 'none'.")
+    return {"text": "", "finish_reason": "tool_calls", "tool_calls": (tool_call,)}
