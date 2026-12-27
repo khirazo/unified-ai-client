@@ -85,6 +85,39 @@ async def test_generate_rejects_schema_invalid_provider_response() -> None:
 
 
 @pytest.mark.asyncio
+async def test_generate_uses_configured_json_schema_retry_limit() -> None:
+    call_count = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "invalid"}, "finish_reason": "stop"}]},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient(
+        "https://provider.example/v1",
+        http_client=http_client,
+        json_schema_max_retries=0,
+    ) as client:
+        with pytest.raises(StructuredOutputValidationError) as exc_info:
+            await client.generate(_request())
+
+    assert call_count == 1
+    assert exc_info.value.attempts == 1
+
+
+def test_openai_compatible_client_rejects_invalid_json_schema_retry_limit() -> None:
+    with pytest.raises(ValueError, match="json_schema_max_retries"):
+        OpenAICompatibleClient(
+            "https://provider.example/v1",
+            json_schema_max_retries=11,
+        )
+
+
+@pytest.mark.asyncio
 async def test_stream_rejects_schema_request_before_opening_http_request() -> None:
     request_started = False
 

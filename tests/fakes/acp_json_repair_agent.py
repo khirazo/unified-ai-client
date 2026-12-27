@@ -1,0 +1,78 @@
+"""Fake ACP agent that emits invalid then valid JSON in one session."""
+
+import json
+import os
+import sys
+
+session_count = 0
+prompt_count = 0
+trace_path = os.environ["FAKE_ACP_TRACE"]
+
+
+def send(message: dict[str, object]) -> None:
+    print(json.dumps(message), flush=True)
+
+
+def trace(message: dict[str, object]) -> None:
+    with open(trace_path, "a", encoding="utf-8") as trace_file:
+        trace_file.write(json.dumps(message) + "\n")
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    trace(request)
+    method = request.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        session_count += 1
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "sessionId": f"fake-session-{session_count}",
+                    "models": {
+                        "currentModelId": "fake-agent",
+                        "availableModels": [{"modelId": "fake-agent", "name": "Fake Agent"}],
+                    },
+                },
+            }
+        )
+    elif method == "session/prompt":
+        prompt_count += 1
+        session_id = request["params"]["sessionId"]
+        always_invalid = os.environ.get("FAKE_ACP_ALWAYS_INVALID") == "1"
+        response_text = (
+            "invalid json"
+            if always_invalid or prompt_count == 1
+            else '{"label":"ready"}'
+        )
+        send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": response_text},
+                    },
+                },
+            }
+        )
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {"stopReason": "end_turn"},
+            }
+        )
+    else:
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": {"code": -32601, "message": "Method not found"},
+            }
+        )

@@ -12,6 +12,16 @@ _MAX_RETRIES = 10
 GenerationAttempt = Callable[[GenerationRequest], Awaitable[GenerationResponse]]
 
 
+def validate_repair_limit(max_retries: int, *, setting_name: str = "max_retries") -> None:
+    """Validate the bounded retry count used by structured-output adapters."""
+    if (
+        not isinstance(max_retries, int)
+        or isinstance(max_retries, bool)
+        or not 0 <= max_retries <= _MAX_RETRIES
+    ):
+        raise ConfigurationError(f"{setting_name} must be an integer from 0 to {_MAX_RETRIES}.")
+
+
 async def generate_with_json_schema_repair(
     request: GenerationRequest,
     generate_attempt: GenerationAttempt,
@@ -19,8 +29,7 @@ async def generate_with_json_schema_repair(
     max_retries: int = _DEFAULT_MAX_RETRIES,
 ) -> GenerationResponse:
     """Return a validated response, feeding bounded validation feedback into later attempts."""
-    if not isinstance(max_retries, int) or isinstance(max_retries, bool) or not 0 <= max_retries <= _MAX_RETRIES:
-        raise ConfigurationError(f"max_retries must be an integer from 0 to {_MAX_RETRIES}.")
+    validate_repair_limit(max_retries)
     if request.json_schema is None:
         return await generate_attempt(request)
 

@@ -20,7 +20,10 @@ from unified_ai_client.models import (
     GenerationResponse,
     TextDelta,
 )
-from unified_ai_client.structured_retry import generate_with_json_schema_repair
+from unified_ai_client.structured_retry import (
+    generate_with_json_schema_repair,
+    validate_repair_limit,
+)
 
 
 class OpenAICompatibleClient:
@@ -33,6 +36,7 @@ class OpenAICompatibleClient:
         api_key: str | None = None,
         timeout_seconds: float = 120.0,
         http_client: httpx.AsyncClient | None = None,
+        json_schema_max_retries: int = 2,
     ) -> None:
         normalized_url = base_url.rstrip("/")
         parsed_url = urlsplit(normalized_url)
@@ -42,9 +46,11 @@ class OpenAICompatibleClient:
             raise ConfigurationError("base_url must not contain credentials, a query, or a fragment.")
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ConfigurationError("timeout_seconds must be a finite positive number.")
+        validate_repair_limit(json_schema_max_retries, setting_name="json_schema_max_retries")
 
         self._base_url = normalized_url
         self._api_key = api_key
+        self._json_schema_max_retries = json_schema_max_retries
         self._http_client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
             trust_env=True,
@@ -72,7 +78,11 @@ class OpenAICompatibleClient:
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a schema-validated response, repairing invalid structured output."""
-        return await generate_with_json_schema_repair(request, self._generate_once)
+        return await generate_with_json_schema_repair(
+            request,
+            self._generate_once,
+            max_retries=self._json_schema_max_retries,
+        )
 
     async def _generate_once(self, request: GenerationRequest) -> GenerationResponse:
         """Perform one non-streaming provider request."""
