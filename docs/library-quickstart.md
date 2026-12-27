@@ -54,7 +54,7 @@ async for event in client.stream(request):
         print(f"\nFinished: {event.finish_reason}")
 ```
 
-Close the stream by leaving the `async for` loop; the HTTP response is released by the adapter. Close the client with its async context manager or `await client.aclose()`.
+Close the stream by leaving the `async for` loop; the adapter releases its HTTP response or ACP subprocess. Close the client with its async context manager or `await client.aclose()`.
 
 ## Generate through an ACP agent
 
@@ -74,7 +74,7 @@ async with AcpClient(
     response = await client.generate(request)
 ```
 
-The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` call; bounded JSON Schema repairs use additional prompt turns in that same session. Agent permission requests are cancelled by default. ACP streaming and application-defined tool calls are not implemented by this initial adapter.
+The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are cancelled by default. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and application-defined tool calls are not implemented by this initial adapter.
 
 ## Request strict JSON Schema output
 
@@ -105,4 +105,4 @@ If a provider still returns invalid structured output, the adapter retries with 
 - The adapter accepts text messages and returns text.
 - Client-defined tool calls are not supported. A tool call returned by the endpoint raises `UnsupportedFeatureError`.
 - The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
-- SIWC and ACP streaming are not yet available in this checkout.
+- SIWC is not yet available in this checkout.

@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 
 session_count = 0
 prompt_count = 0
@@ -42,6 +43,33 @@ for line in sys.stdin:
     elif method == "session/prompt":
         prompt_count += 1
         session_id = request["params"]["sessionId"]
+        if os.environ.get("FAKE_ACP_STREAM") == "1":
+            for index, text in enumerate(("hello", " world")):
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": text},
+                            },
+                        },
+                    }
+                )
+                if index == 0 and os.environ.get("FAKE_ACP_STREAM_DELAY") == "1":
+                    time.sleep(30)
+                else:
+                    time.sleep(0.01)
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+            continue
         always_invalid = os.environ.get("FAKE_ACP_ALWAYS_INVALID") == "1"
         response_text = (
             "invalid json"

@@ -3,7 +3,9 @@
 import asyncio
 import json
 import math
-from collections.abc import Mapping
+import sys
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import acp
@@ -14,7 +16,12 @@ from unified_ai_client.errors import (
     ProviderError,
     UnsupportedFeatureError,
 )
-from unified_ai_client.models import GenerationRequest, GenerationResponse
+from unified_ai_client.models import (
+    GenerationCompleted,
+    GenerationRequest,
+    GenerationResponse,
+    TextDelta,
+)
 from unified_ai_client.structured_retry import (
     generate_with_json_schema_repair,
     validate_repair_limit,
@@ -26,6 +33,7 @@ class _ClientCallbacks:
 
     def __init__(self) -> None:
         self.text_parts: list[str] = []
+        self.text_queue: asyncio.Queue[str] | None = None
 
     async def session_update(self, session_id: str, update: object, **kwargs: object) -> None:
         del session_id, kwargs
@@ -35,6 +43,8 @@ class _ClientCallbacks:
         text = getattr(content, "text", None)
         if isinstance(text, str):
             self.text_parts.append(text)
+            if self.text_queue is not None:
+                self.text_queue.put_nowait(text)
 
     async def request_permission(
         self,
@@ -113,14 +123,90 @@ class AcpClient:
         except (OSError, RuntimeError) as error:
             raise ProviderError("Could not communicate with the ACP agent.") from error
 
+    async def stream(
+        self,
+        request: GenerationRequest,
+    ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
+        """Yield ACP text updates and a completion event for unconstrained requests."""
+        self._ensure_open()
+        if request.json_schema is not None:
+            raise UnsupportedFeatureError(
+                "JSON Schema-constrained ACP requests are not supported in streaming mode."
+            )
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                async with self._agent_transport() as (reader, writer):
+                    callbacks = _ClientCallbacks()
+                    connection = acp.connect_to_agent(callbacks, writer, reader)
+                    prompt_task: asyncio.Task[acp.PromptResponse] | None = None
+                    queue_task: asyncio.Task[str] | None = None
+                    try:
+                        await connection.initialize(
+                            protocol_version=1,
+                            client_capabilities={},
+                            client_info={"name": "unified-ai-client", "version": "0.0.0"},
+                        )
+                        session = await connection.new_session(
+                            cwd=str(self._cwd),
+                            mcp_servers=[],
+                        )
+                        await self._select_model(connection, session, request.model)
+                        text_queue: asyncio.Queue[str] = asyncio.Queue()
+                        callbacks.text_queue = text_queue
+                        prompt_task = asyncio.create_task(
+                            connection.prompt(
+                                [acp.text_block(_initial_prompt(request))],
+                                session_id=session.session_id,
+                            )
+                        )
+                        queue_task = asyncio.create_task(text_queue.get())
+                        while True:
+                            done, _pending = await asyncio.wait(
+                                {prompt_task, queue_task},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if queue_task in done:
+                                text = queue_task.result()
+                                if text:
+                                    yield TextDelta(text)
+                                queue_task = asyncio.create_task(text_queue.get())
+                            if prompt_task in done:
+                                # The SDK dispatches notifications independently of responses.
+                                await asyncio.sleep(0)
+                                while not text_queue.empty():
+                                    text = text_queue.get_nowait()
+                                    if text:
+                                        yield TextDelta(text)
+                                result = await prompt_task
+                                stop_reason = getattr(
+                                    result.stop_reason,
+                                    "value",
+                                    result.stop_reason,
+                                )
+                                yield GenerationCompleted(str(stop_reason))
+                                break
+                    finally:
+                        callbacks.text_queue = None
+                        if queue_task is not None and not queue_task.done():
+                            queue_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await queue_task
+                        if prompt_task is not None and not prompt_task.done():
+                            prompt_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await prompt_task
+                        await connection.close()
+        except TimeoutError as error:
+            raise ProviderError("The ACP stream timed out.") from error
+        except acp.RequestError as error:
+            if error.code == acp.RequestError.auth_required().code:
+                raise AuthenticationError("The ACP agent requires authentication.") from error
+            raise ProviderError("The ACP agent rejected the request.") from error
+        except (OSError, RuntimeError) as error:
+            raise ProviderError("Could not communicate with the ACP agent.") from error
+
     async def _generate_request(self, request: GenerationRequest) -> GenerationResponse:
-        async with acp.spawn_stdio_transport(
-            self._command[0],
-            *self._command[1:],
-            env=self._env,
-            cwd=self._cwd,
-            stderr=asyncio.subprocess.DEVNULL,
-        ) as (reader, writer, _process):
+        async with self._agent_transport() as (reader, writer):
             callbacks = _ClientCallbacks()
             connection = acp.connect_to_agent(callbacks, writer, reader)
             try:
@@ -163,6 +249,34 @@ class AcpClient:
                 )
             finally:
                 await connection.close()
+
+    @asynccontextmanager
+    async def _agent_transport(self) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
+        job = None
+        command = self._command
+        if sys.platform == "win32":
+            from unified_ai_client.providers._windows_job import WindowsProcessJob
+
+            job = WindowsProcessJob()
+            helper = Path(__file__).with_name("_windows_job_child.py")
+            command = (sys.executable, str(helper), job.name, *self._command)
+        try:
+            async with acp.spawn_stdio_transport(
+                command[0],
+                *command[1:],
+                env=self._env,
+                cwd=self._cwd,
+                stderr=asyncio.subprocess.DEVNULL,
+                shutdown_timeout=0.1 if job is not None else 2.0,
+            ) as (reader, writer, _process):
+                if job is not None:
+                    ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
+                    if ready != b"UNIFIED_AI_CLIENT_WINDOWS_JOB_READY\n":
+                        raise ProviderError("Could not initialize Windows ACP process cleanup.")
+                yield reader, writer
+        finally:
+            if job is not None:
+                job.close()
 
     @staticmethod
     async def _select_model(
