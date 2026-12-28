@@ -305,6 +305,42 @@ async def test_siwc_rejects_multiple_function_calls_without_dropping_any() -> No
 
 
 @pytest.mark.asyncio
+async def test_siwc_bad_request_exposes_safe_error_metadata_only() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "unsupported_parameter",
+                    "param": "tools",
+                    "message": "Sensitive request detail must not be shown.",
+                }
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="unsupported_parameter") as exc_info:
+            await client.generate(
+                GenerationRequest(
+                    model="test-model",
+                    messages=(Message("user", "Use the test tool."),),
+                    tools=(
+                        ToolDefinition(
+                            "lookup",
+                            {"type": "object", "properties": {}, "additionalProperties": False},
+                        ),
+                    ),
+                )
+            )
+
+    assert "parameter=tools" in str(exc_info.value)
+    assert "Sensitive request detail" not in str(exc_info.value)
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_siwc_rejects_tool_arguments_that_fail_the_supplied_schema() -> None:
     output = [{
         "type": "function_call",

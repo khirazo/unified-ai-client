@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from typing import Protocol
@@ -382,10 +383,28 @@ class SIWCResponsesClient:
             return
         if response.status_code in {401, 403}:
             raise AuthenticationError(f"The SIWC {operation} rejected the access token.")
+        detail = SIWCResponsesClient._safe_error_metadata(response)
+        suffix = f" ({detail})" if detail else ""
         raise ProviderError(
-            f"The SIWC {operation} returned HTTP {response.status_code}.",
+            f"The SIWC {operation} returned HTTP {response.status_code}{suffix}.",
             status_code=response.status_code,
         )
+
+    @staticmethod
+    def _safe_error_metadata(response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError):
+            return ""
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return ""
+        details: list[str] = []
+        for field, label in (("type", "type"), ("code", "code"), ("param", "parameter")):
+            value = error.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,80}", value):
+                details.append(f"{label}={value}")
+        return ", ".join(details)
 
     def _ensure_open(self) -> None:
         if self._closed:
