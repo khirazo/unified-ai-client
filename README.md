@@ -66,8 +66,8 @@ Provider features differ. Unsupported features raise `UnsupportedFeatureError`; 
 The `unified-ai-client` command is a convenience for validating profiles and provider behavior. It is not required by applications.
 
 ```bash
-unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Say hello."
-unified-ai-client list models --config unified-ai-client.toml --profile local
+uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Say hello."
+uv run unified-ai-client list models --config unified-ai-client.toml --profile local
 ```
 
 Start from [`unified-ai-client.example.toml`](unified-ai-client.example.toml). Put API keys in the environment variable named by `api_key_env`, not in TOML.
