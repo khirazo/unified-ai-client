@@ -324,6 +324,13 @@ class OpenAICompatibleClient:
             raise AuthenticationError(
                 f"The OpenAI-compatible endpoint rejected authentication with HTTP {response.status_code}."
             )
+        if response.status_code == 400:
+            raise ProviderError(
+                "The OpenAI-compatible endpoint rejected the request with HTTP 400. "
+                "Check that the configured model ID matches the endpoint's model catalog "
+                "(`list models`) and review the request options.",
+                status_code=response.status_code,
+            )
         raise ProviderError(
             f"The OpenAI-compatible endpoint returned HTTP {response.status_code}.",
             status_code=response.status_code,

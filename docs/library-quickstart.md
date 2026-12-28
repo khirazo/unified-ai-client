@@ -30,6 +30,8 @@ uv run unified-ai-client list efforts --config unified-ai-client.toml --profile 
 
 OpenAI-compatible API keys stay in environment variables; set the variable named by `api_key_env`. SIWC opens the system browser the first time its profile is used and stores tokens in the supported OS credential manager. The CLI prints response text to stdout and safe errors to stderr. It does not enable application tool calls.
 
+If an OpenAI-compatible request returns HTTP 400, the error suggests checking the configured model ID against the endpoint's `list models` results and reviewing request options. Provider error bodies are not printed because they may contain sensitive request details.
+
 Applications can use the same profile API directly:
 
 ```python

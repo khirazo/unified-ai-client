@@ -56,6 +56,27 @@ async def test_list_models_reads_openai_catalog_ids() -> None:
 
 
 @pytest.mark.asyncio
+async def test_bad_request_error_suggests_checking_configured_model() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "The model does not exist"}},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="list models") as exc_info:
+            await client.generate(
+                GenerationRequest(
+                    model="misspelled-model",
+                    messages=(Message("user", "Hello."),),
+                )
+            )
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_generate_validates_json_schema_response_and_sends_strict_format() -> None:
     request_body: dict[str, object] = {}
 
