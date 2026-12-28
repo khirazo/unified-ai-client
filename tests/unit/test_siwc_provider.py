@@ -177,17 +177,23 @@ async def test_application_tool_call_uses_native_responses_function_format() -> 
         captured["payload"] = json.loads(request.content)
         return httpx.Response(
             200,
-            json={
-                "status": "completed",
-                "output": [
-                    {
-                        "type": "function_call",
-                        "call_id": "call-1",
-                        "name": "lookup",
-                        "arguments": '{"key":"title"}',
-                    }
-                ],
-            },
+            content=_stream(
+                _event(
+                    "response.completed",
+                    response={
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "function_call",
+                                "call_id": "call-1",
+                                "name": "lookup",
+                                "arguments": '{"key":"title"}',
+                            }
+                        ],
+                    },
+                )
+            ),
+            headers={"content-type": "text/event-stream"},
         )
 
     tool = ToolDefinition(
@@ -210,7 +216,7 @@ async def test_application_tool_call_uses_native_responses_function_format() -> 
         response = await client.generate(request)
 
     payload = captured["payload"]
-    assert payload["stream"] is False
+    assert payload["stream"] is True
     assert payload["tools"] == [
         {
             "type": "function",

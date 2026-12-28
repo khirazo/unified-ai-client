@@ -181,21 +181,39 @@ class SIWCResponsesClient:
                 f"{_API_ROOT}/responses",
                 headers={
                     "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
+                    "Accept": "text/event-stream",
                     "Content-Type": "application/json",
                 },
-                json=self._request_body(request, stream=False),
+                json=self._request_body(request, stream=True),
             )
         except httpx.TimeoutException as error:
             raise ProviderError("The SIWC Responses API request timed out.") from error
         except httpx.RequestError as error:
             raise ProviderError("Could not connect to the SIWC Responses API.") from error
         await self._raise_for_status(response, "Responses API")
-        try:
-            payload = response.json()
-        except (json.JSONDecodeError, ValueError) as error:
-            raise ProviderError("The SIWC Responses API returned invalid JSON.") from error
-        return self._parse_tool_completion(payload, request)
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type == "application/json":
+            try:
+                payload = response.json()
+            except (json.JSONDecodeError, ValueError) as error:
+                raise ProviderError("The SIWC Responses API returned invalid JSON.") from error
+            return self._parse_tool_completion(payload, request)
+
+        async for data in _sse_data(response):
+            if data == "[DONE]":
+                continue
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError as error:
+                raise ProviderError("The SIWC Responses API sent malformed streaming data.") from error
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "response.completed":
+                return self._parse_tool_completion(event.get("response"), request)
+            if kind in {"response.failed", "response.incomplete", "error"}:
+                raise ProviderError(f"The SIWC Responses API ended with {kind}.")
+        raise ProviderError("The SIWC Responses API stream ended before response.completed.")
 
     @staticmethod
     def _parse_tool_completion(payload: object, request: GenerationRequest) -> GenerationResponse:

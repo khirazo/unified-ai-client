@@ -194,7 +194,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API. Text generation sends `store: false` and `stream: true`, and checks for explicit response completion. Application tool calls use a non-streaming Responses request with local argument validation. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and tool-call streaming are unsupported.
+Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API. Text generation sends `store: false` and `stream: true`, and checks for explicit response completion. Application tool calls also use `stream: true` and parse the completed Responses event before returning the tool call with local argument validation. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and the library's streaming tool-call interface are unsupported.
 
 For unsuccessful SIWC Responses requests, provider errors include the HTTP status and safe error metadata (`type`, `code`, and `param`) when supplied. If metadata is absent, the error reports only the content type, JSON response shape, and allowlisted field names. The provider's free-form error message and response body are omitted.
 
