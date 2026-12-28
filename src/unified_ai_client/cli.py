@@ -20,6 +20,7 @@ from unified_ai_client.models import (
     GenerationRequest,
     GenerationResponse,
     Message,
+    TextCompletionRequest,
     TextDelta,
 )
 from unified_ai_client.providers.acp import AcpOption
@@ -104,6 +105,67 @@ async def list_options(
         destination.write("\n")
 
 
+async def complete_text(
+    profile: BackendProfile,
+    prompt: str,
+    *,
+    stream: bool = False,
+    output: TextIO | None = None,
+) -> None:
+    """Send a raw prompt through an OpenAI-compatible Text Completions endpoint."""
+    if not prompt.strip():
+        raise ConfigurationError("Prompt must not be empty.")
+    if profile.provider != "openai-compatible":
+        raise ConfigurationError("The complete command requires an OpenAI-compatible profile.")
+    client = await create_client(profile)
+    if not isinstance(client, OpenAICompatibleClient):
+        raise ConfigurationError("The complete command requires an OpenAI-compatible profile.")
+    destination = output or sys.stdout
+    request = TextCompletionRequest(profile.model, prompt)
+    async with client:
+        if stream:
+            async for event in client.stream_text(request):
+                if isinstance(event, TextDelta):
+                    destination.write(event.text)
+                    destination.flush()
+                elif isinstance(event, GenerationCompleted):
+                    destination.write("\n")
+                    destination.flush()
+        else:
+            response = await client.complete_text(request)
+            destination.write(response.text + "\n")
+            destination.flush()
+
+
+async def ask_with_worker(
+    profile: BackendProfile,
+    prompts: tuple[str, ...],
+    *,
+    output: TextIO | None = None,
+) -> None:
+    """Run multiple independent prompts over one reusable ACP worker connection."""
+    if not prompts or any(not prompt.strip() for prompt in prompts):
+        raise ConfigurationError("At least one non-empty prompt is required.")
+    if profile.provider != "acp":
+        raise ConfigurationError("The worker command requires an ACP profile.")
+    client = await create_client(profile)
+    if not isinstance(client, AcpClient):
+        raise ConfigurationError("The worker command requires an ACP profile.")
+    destination = output or sys.stdout
+    async with client:
+        async with client.open_worker() as worker:
+            for prompt in prompts:
+                response = await worker.generate(
+                    GenerationRequest(
+                        profile.model,
+                        (Message("user", prompt),),
+                        effort=profile.effort,
+                    )
+                )
+                destination.write(response.text + "\n")
+                destination.flush()
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="unified-ai-client")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -112,6 +174,21 @@ def _parser() -> argparse.ArgumentParser:
     ask_parser.add_argument("--profile", required=True)
     ask_parser.add_argument("--prompt", required=True)
     ask_parser.add_argument("--stream", action="store_true")
+    complete_parser = subparsers.add_parser(
+        "complete", help="send a raw prompt through OpenAI-compatible Text Completions"
+    )
+    complete_parser.add_argument("--config", type=Path, default=Path("unified-ai-client.toml"))
+    complete_parser.add_argument("--profile", required=True)
+    complete_parser.add_argument("--prompt", required=True)
+    complete_parser.add_argument("--stream", action="store_true")
+    worker_parser = subparsers.add_parser(
+        "worker", help="send multiple independent prompts over one ACP worker"
+    )
+    worker_parser.add_argument("--config", type=Path, default=Path("unified-ai-client.toml"))
+    worker_parser.add_argument("--profile", required=True)
+    worker_parser.add_argument(
+        "--prompt", action="append", required=True, help="prompt to run; may be repeated"
+    )
     list_parser = subparsers.add_parser("list", help="inspect provider choices")
     list_subparsers = list_parser.add_subparsers(dest="list_kind", required=True)
     for kind in ("models", "efforts", "modes"):
@@ -131,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ConfigurationError(f"Profile {args.profile!r} is not defined in the config file.")
         if args.command == "ask":
             asyncio.run(ask(profile, args.prompt, stream=args.stream))
+        elif args.command == "complete":
+            asyncio.run(complete_text(profile, args.prompt, stream=args.stream))
+        elif args.command == "worker":
+            asyncio.run(ask_with_worker(profile, tuple(args.prompt)))
         else:
             asyncio.run(list_options(profile, args.list_kind))
     except ClientError as error:

@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 
 from unified_ai_client.errors import ConfigurationError
-from unified_ai_client.models import GenerationCompleted, GenerationRequest, GenerationResponse, TextDelta
+from unified_ai_client.models import (
+    GenerationCompleted,
+    GenerationRequest,
+    GenerationResponse,
+    TextCompletionRequest,
+    TextDelta,
+)
 from unified_ai_client import cli
 from unified_ai_client.config import create_client, load_profile
 
@@ -338,3 +344,145 @@ def test_main_runs_ask_command_with_selected_profile(tmp_path: Path, monkeypatch
 
 async def _return_client(client: FakeClient) -> FakeClient:
     return client
+
+
+class FakeTextClient:
+    def __init__(self) -> None:
+        self.request: TextCompletionRequest | None = None
+
+    async def __aenter__(self) -> FakeTextClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def complete_text(self, request: TextCompletionRequest) -> GenerationResponse:
+        self.request = request
+        return GenerationResponse("completion", "stop")
+
+    async def stream_text(self, request: TextCompletionRequest):
+        self.request = request
+        yield TextDelta("streamed")
+        yield GenerationCompleted("stop")
+
+
+class FakeWorker:
+    def __init__(self) -> None:
+        self.requests: list[GenerationRequest] = []
+
+    async def __aenter__(self) -> FakeWorker:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        self.requests.append(request)
+        return GenerationResponse(f"answer {len(self.requests)}", "end_turn")
+
+
+class FakeAcpClient:
+    def __init__(self) -> None:
+        self.worker = FakeWorker()
+
+    async def __aenter__(self) -> FakeAcpClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    def open_worker(self) -> FakeWorker:
+        return self.worker
+
+
+def test_complete_text_prints_completion_and_uses_raw_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = cli.BackendProfile(
+        name="test", provider="openai-compatible", model="m", base_url="http://localhost/v1"
+    )
+    client = FakeTextClient()
+    output = io.StringIO()
+    monkeypatch.setattr(cli, "OpenAICompatibleClient", FakeTextClient)
+    monkeypatch.setattr(cli, "create_client", lambda _: _return_client(client))
+
+    asyncio.run(cli.complete_text(profile, "raw prompt", output=output))
+
+    assert output.getvalue() == "completion\n"
+    assert client.request == TextCompletionRequest("m", "raw prompt")
+
+
+def test_complete_text_streams_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = cli.BackendProfile(
+        name="test", provider="openai-compatible", model="m", base_url="http://localhost/v1"
+    )
+    client = FakeTextClient()
+    output = io.StringIO()
+    monkeypatch.setattr(cli, "OpenAICompatibleClient", FakeTextClient)
+    monkeypatch.setattr(cli, "create_client", lambda _: _return_client(client))
+
+    asyncio.run(cli.complete_text(profile, "raw prompt", stream=True, output=output))
+
+    assert output.getvalue() == "streamed\n"
+
+
+def test_worker_command_reuses_one_worker_for_all_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = cli.BackendProfile(
+        name="test", provider="acp", model="m", command=("agent",), cwd=Path(".")
+    )
+    client = FakeAcpClient()
+    output = io.StringIO()
+    monkeypatch.setattr(cli, "AcpClient", FakeAcpClient)
+    monkeypatch.setattr(cli, "create_client", lambda _: _return_client(client))
+
+    asyncio.run(cli.ask_with_worker(profile, ("first", "second"), output=output))
+
+    assert output.getvalue() == "answer 1\nanswer 2\n"
+    assert [request.messages[0].content for request in client.worker.requests] == ["first", "second"]
+
+
+def test_worker_parser_accepts_multiple_prompts() -> None:
+    args = cli._parser().parse_args(
+        ["worker", "--profile", "codex", "--prompt", "first", "--prompt", "second"]
+    )
+
+    assert args.command == "worker"
+    assert args.prompt == ["first", "second"]
+
+
+def test_complete_text_rejects_non_openai_profile_before_client_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = cli.BackendProfile(
+        name="test", provider="acp", model="m", command=("agent",), cwd=Path(".")
+    )
+
+    async def fail_create_client(_: cli.BackendProfile) -> FakeClient:
+        raise AssertionError("client creation should not be attempted")
+
+    monkeypatch.setattr(cli, "create_client", fail_create_client)
+    with pytest.raises(ConfigurationError, match="OpenAI-compatible"):
+        asyncio.run(cli.complete_text(profile, "raw prompt"))
+
+
+def test_main_accepts_complete_command_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_config(
+        tmp_path / "config.toml",
+        '[profiles.local]\nprovider="openai-compatible"\nbase_url="http://localhost/v1"\nmodel="m"\n',
+    )
+    client = FakeTextClient()
+    monkeypatch.setattr(cli, "OpenAICompatibleClient", FakeTextClient)
+    monkeypatch.setattr(cli, "create_client", lambda _: _return_client(client))
+
+    status = cli.main(
+        ["complete", "--config", str(config), "--profile", "local", "--prompt", "raw prompt"]
+    )
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert captured.out == "completion\n"
+    assert captured.err == ""

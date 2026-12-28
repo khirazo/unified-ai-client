@@ -1,6 +1,6 @@
 # Unified AI Client
 
-Unified AI Client is an embeddable asynchronous Python library for calling OpenAI-compatible Chat Completions APIs, Agent Client Protocol (ACP) agents, and the OpenAI Responses API with Sign in with ChatGPT (SIWC) credentials.
+Unified AI Client is an embeddable asynchronous Python library for calling OpenAI-compatible Chat Completions and Text Completions APIs, Agent Client Protocol (ACP) agents, and the OpenAI Responses API with Sign in with ChatGPT (SIWC) credentials.
 
 The package import name is `unified_ai_client`. Applications can own their configuration and construct an adapter directly, or pass a TOML profile to the library's profile loader and client factory. The validation CLI uses the same profile API; applications do not need to invoke the CLI.
 
@@ -55,7 +55,7 @@ The [library quickstart](docs/library-quickstart.md) documents both paths, gener
 
 | Provider | Generation | Streaming | Model discovery | Effort and mode discovery | Application tool calls |
 | --- | --- | --- | --- | --- | --- |
-| OpenAI-compatible Chat Completions | Yes | Yes | Endpoint `/models` route | Explicitly unsupported | Yes; non-streaming, one call per response |
+| OpenAI-compatible Chat and Text Completions | Yes | Yes | Endpoint `/models` route | Explicitly unsupported | Chat only; non-streaming, one call per response |
 | ACP agent | Yes | Text requests | Session options | Session options | Yes; application executes tools |
 | SIWC Responses | Yes | Yes | Account-visible models | Known effort candidates; modes unsupported | Yes; non-streaming, one call per response |
 
@@ -68,7 +68,11 @@ The `unified-ai-client` command is a convenience for validating profiles and pro
 ```bash
 uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Say hello."
 uv run unified-ai-client list models --config unified-ai-client.toml --profile local
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a greeting:"
+uv run unified-ai-client worker --config unified-ai-client.toml --profile codex --prompt "First independent request." --prompt "Second independent request."
 ```
+
+`complete` exercises the OpenAI-compatible raw-prompt `/completions` API. `worker` runs each prompt in a fresh ACP session while reusing one process and connection, so it can be used to check an agent's worker compatibility.
 
 Start from [`unified-ai-client.example.toml`](unified-ai-client.example.toml). Put API keys in the environment variable named by `api_key_env`, not in TOML.
 
