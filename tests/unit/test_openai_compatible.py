@@ -9,7 +9,9 @@ from unified_ai_client import (
     GenerationRequest,
     JsonSchemaFormat,
     Message,
+    ProviderError,
     StructuredOutputValidationError,
+    ToolCall,
     ToolDefinition,
     UnsupportedFeatureError,
 )
@@ -180,25 +182,114 @@ async def test_openai_adapter_rejects_common_effort_before_http_request() -> Non
 
 
 @pytest.mark.asyncio
-async def test_openai_adapter_rejects_application_tools_before_http_request() -> None:
-    request_started = False
+async def test_openai_adapter_sends_tools_and_returns_validated_tool_call() -> None:
+    request_body: dict[str, object] = {}
 
     def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal request_started
-        request_started = True
-        return httpx.Response(200, json={})
+        request_body.update(json.loads(_request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "lookup",
+                                        "arguments": '{"key":"title"}',
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
 
     request = GenerationRequest(
         model="test-model",
         messages=(Message("user", "Use a tool."),),
-        tools=(ToolDefinition("lookup", {"type": "object"}),),
+        tools=(
+            ToolDefinition(
+                "lookup",
+                {
+                    "type": "object",
+                    "properties": {"key": {"type": "string"}},
+                    "required": ["key"],
+                    "additionalProperties": False,
+                },
+                "Look up a key.",
+            ),
+        ),
     )
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
-        with pytest.raises(UnsupportedFeatureError, match="tool"):
-            await client.generate(request)
+        response = await client.generate(request)
 
-    assert not request_started
+    assert response.text == ""
+    assert response.finish_reason == "tool_calls"
+    assert response.tool_calls == (ToolCall("call-1", "lookup", {"key": "title"}),)
+    assert request_body["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Look up a key.",
+                "parameters": request.tools[0].parameters,
+            },
+        }
+    ]
+    assert request_body["tool_choice"] == "auto"
+    assert request_body["parallel_tool_calls"] is False
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_round_trips_application_tool_result() -> None:
+    tool = ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False})
+    call = ToolCall("call-1", "lookup", {})
+    request_body: dict[str, object] = {}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        request_body.update(json.loads(_request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Done."}, "finish_reason": "stop"}]},
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(
+            Message("user", "Use a tool."),
+            Message("assistant", None, tool_calls=(call,)),
+            Message("tool", "result", tool_call_id=call.id),
+        ),
+        tools=(tool,),
+        tool_choice="none",
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        response = await client.generate(request)
+
+    assert response.text == "Done."
+    messages = request_body["messages"]
+    assert messages[-2] == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"},
+            }
+        ],
+    }
+    assert messages[-1] == {"role": "tool", "tool_call_id": "call-1", "content": "result"}
+    assert request_body["tool_choice"] == "none"
 
 
 @pytest.mark.asyncio
@@ -217,8 +308,114 @@ async def test_openai_stream_rejects_application_tools_before_http_request() -> 
     )
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
-        with pytest.raises(UnsupportedFeatureError, match="tool"):
+        with pytest.raises(UnsupportedFeatureError, match="streaming"):
             async for _event in client.stream(request):
                 pass
 
     assert not request_started
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_rejects_multiple_tool_calls_without_dropping_any() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+                                {"id": "call-2", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False}),),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="multiple tool calls"):
+            await client.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_rejects_invalid_tool_arguments() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": '{"extra":true}'}}
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(
+            ToolDefinition(
+                "lookup",
+                {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"], "additionalProperties": False},
+            ),
+        ),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="tool arguments that failed schema validation"):
+            await client.generate(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [("unknown", "{}"), ("lookup", "{"), ("lookup", '{"key":"a","key":"b"}')],
+)
+async def test_openai_adapter_rejects_unknown_or_malformed_native_tool_calls(
+    name: str,
+    arguments: str,
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "call-1", "type": "function", "function": {"name": name, "arguments": arguments}}
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False}),),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="tool"):
+            await client.generate(request)

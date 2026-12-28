@@ -19,12 +19,15 @@ from unified_ai_client.models import (
     GenerationCompleted,
     GenerationRequest,
     GenerationResponse,
+    Message,
     TextDelta,
+    ToolCall,
 )
 from unified_ai_client.structured_retry import (
     generate_with_json_schema_repair,
     validate_repair_limit,
 )
+from unified_ai_client.tool_calls import parse_native_tool_call
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +136,7 @@ class OpenAICompatibleClient:
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a schema-validated response, repairing invalid structured output."""
         self._ensure_open()
-        self._ensure_tools_supported(request)
+        self._ensure_request_supported(request)
         return await generate_with_json_schema_repair(
             request,
             self._generate_once,
@@ -159,14 +162,18 @@ class OpenAICompatibleClient:
             payload = response.json()
         except (json.JSONDecodeError, ValueError) as error:
             raise ProviderError("The OpenAI-compatible endpoint returned invalid JSON.") from error
-        return self._parse_completion(payload)
+        return self._parse_completion(payload, request)
 
     async def stream(
         self, request: GenerationRequest
     ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
         """Yield text fragments followed by one successful completion event."""
         self._ensure_open()
-        self._ensure_tools_supported(request)
+        self._ensure_request_supported(request)
+        if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
+            raise UnsupportedFeatureError(
+                "OpenAI-compatible application tool calls are not supported in streaming mode."
+            )
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained requests are not supported in streaming mode."
@@ -200,8 +207,8 @@ class OpenAICompatibleClient:
                     if not isinstance(delta, dict):
                         raise ProviderError("The OpenAI-compatible stream contained an invalid delta.")
                     if delta.get("tool_calls") or delta.get("function_call"):
-                        raise UnsupportedFeatureError(
-                            "OpenAI-compatible tool calls are not supported by this client yet."
+                        raise ProviderError(
+                            "The OpenAI-compatible endpoint returned an unexpected tool call in a text stream."
                         )
                     if delta.get("refusal"):
                         raise ProviderRefusalError("The OpenAI-compatible endpoint refused the request.")
@@ -218,8 +225,8 @@ class OpenAICompatibleClient:
                         if not isinstance(reason, str):
                             raise ProviderError("The OpenAI-compatible stream had an invalid finish reason.")
                         if reason in {"tool_calls", "function_call"}:
-                            raise UnsupportedFeatureError(
-                                "OpenAI-compatible tool calls are not supported by this client yet."
+                            raise ProviderError(
+                                "The OpenAI-compatible endpoint ended a text stream with an unexpected tool call."
                             )
                         finish_reason = reason
                 if not received_done:
@@ -250,10 +257,7 @@ class OpenAICompatibleClient:
     def _request_body(request: GenerationRequest, *, stream: bool) -> dict[str, object]:
         body: dict[str, object] = {
             "model": request.model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
+            "messages": [OpenAICompatibleClient._message_body(message) for message in request.messages],
             "stream": stream,
         }
         if request.json_schema is not None:
@@ -265,7 +269,52 @@ class OpenAICompatibleClient:
                     "schema": request.json_schema.schema,
                 },
             }
+        if request.tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "parameters": tool.parameters,
+                        **({"description": tool.description} if tool.description is not None else {}),
+                    },
+                }
+                for tool in request.tools
+            ]
+            body["tool_choice"] = request.tool_choice
+            body["parallel_tool_calls"] = False
         return body
+
+    @staticmethod
+    def _message_body(message: Message) -> dict[str, object]:
+        if message.role == "tool":
+            return {
+                "role": "tool",
+                "tool_call_id": message.tool_call_id,
+                "content": message.content,
+            }
+        if message.tool_calls:
+            call = message.tool_calls[0]
+            return {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(
+                                call.arguments,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                                allow_nan=False,
+                            ),
+                        },
+                    }
+                ],
+            }
+        return {"role": message.role, "content": message.content}
 
     @staticmethod
     def _raise_for_status(response: httpx.Response) -> None:
@@ -281,7 +330,7 @@ class OpenAICompatibleClient:
         )
 
     @staticmethod
-    def _parse_completion(payload: object) -> GenerationResponse:
+    def _parse_completion(payload: object, request: GenerationRequest) -> GenerationResponse:
         if not isinstance(payload, dict):
             raise ProviderError("The OpenAI-compatible endpoint returned an invalid response.")
         choices = payload.get("choices")
@@ -291,23 +340,53 @@ class OpenAICompatibleClient:
         message = choice.get("message")
         if not isinstance(message, dict):
             raise ProviderError("The OpenAI-compatible response did not contain a message.")
-        if message.get("tool_calls") or message.get("function_call"):
-            raise UnsupportedFeatureError(
-                "OpenAI-compatible tool calls are not supported by this client yet."
-            )
+        if message.get("function_call") is not None:
+            raise ProviderError("The OpenAI-compatible endpoint returned a legacy function call.")
         if message.get("refusal"):
             raise ProviderRefusalError("The OpenAI-compatible endpoint refused the request.")
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise UnsupportedFeatureError("Only text content is supported by this client.")
         reason = choice.get("finish_reason")
         if reason is not None and not isinstance(reason, str):
             raise ProviderError("The OpenAI-compatible response had an invalid finish reason.")
+        raw_tool_calls = message.get("tool_calls")
+        if raw_tool_calls is not None:
+            if not isinstance(raw_tool_calls, list):
+                raise ProviderError("The OpenAI-compatible response contained invalid tool calls.")
+            if len(raw_tool_calls) > 1:
+                raise ProviderError("The OpenAI-compatible endpoint returned multiple tool calls.")
+            if raw_tool_calls:
+                if not request.tools:
+                    raise ProviderError("The OpenAI-compatible endpoint returned an unrequested tool call.")
+                if request.tool_choice == "none":
+                    raise ProviderError("The OpenAI-compatible endpoint returned a tool call when tool_choice was none.")
+                if reason not in {None, "tool_calls"}:
+                    raise ProviderError("The OpenAI-compatible response had an inconsistent tool-call finish reason.")
+                content = message.get("content")
+                if content not in (None, ""):
+                    raise ProviderError("The OpenAI-compatible response mixed text and a tool call.")
+                tool_call = OpenAICompatibleClient._parse_tool_call(raw_tool_calls[0], request)
+                return GenerationResponse(text="", finish_reason=reason, tool_calls=(tool_call,))
         if reason in {"tool_calls", "function_call"}:
-            raise UnsupportedFeatureError(
-                "OpenAI-compatible tool calls are not supported by this client yet."
-            )
+            raise ProviderError("The OpenAI-compatible response ended with no usable tool call.")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise UnsupportedFeatureError("Only text content is supported by this client.")
         return GenerationResponse(text=content, finish_reason=reason)
+
+    @staticmethod
+    def _parse_tool_call(payload: object, request: GenerationRequest) -> ToolCall:
+        if not isinstance(payload, dict) or payload.get("type") != "function":
+            raise ProviderError("The OpenAI-compatible response contained an invalid tool call.")
+        call_id = payload.get("id")
+        function = payload.get("function")
+        if not isinstance(call_id, str) or not isinstance(function, dict):
+            raise ProviderError("The OpenAI-compatible response contained an invalid tool call.")
+        return parse_native_tool_call(
+            call_id,
+            function.get("name"),
+            function.get("arguments"),
+            request.tools,
+            provider="OpenAI-compatible endpoint",
+        )
 
     @staticmethod
     async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:
@@ -341,12 +420,8 @@ class OpenAICompatibleClient:
             raise ConfigurationError("The OpenAI-compatible client is closed.")
 
     @staticmethod
-    def _ensure_tools_supported(request: GenerationRequest) -> None:
+    def _ensure_request_supported(request: GenerationRequest) -> None:
         if request.effort is not None:
             raise UnsupportedFeatureError(
                 "The OpenAI-compatible adapter does not support a common effort setting."
-            )
-        if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
-            raise UnsupportedFeatureError(
-                "Application tool calls are not supported by the OpenAI-compatible adapter yet."
             )

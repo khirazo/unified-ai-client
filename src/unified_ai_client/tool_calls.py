@@ -1,4 +1,4 @@
-"""Parsing and validating ACP's prompt-mediated application tool calls."""
+"""Parse and validate application tool calls from native and prompt-mediated providers."""
 
 import json
 import re
@@ -49,6 +49,39 @@ def parse_application_tool_call(
         raise ProviderError("The ACP agent returned invalid tool arguments.") from error
     except (UnicodeError, ValueError, TypeError, RecursionError, OverflowError):
         raise ProviderError("The ACP agent returned an invalid tool call.") from None
+
+
+def parse_native_tool_call(
+    call_id: object,
+    name: object,
+    arguments_text: object,
+    tools: tuple[ToolDefinition, ...],
+    *,
+    provider: str,
+) -> ToolCall:
+    """Parse one native function call and validate it against the offered tools."""
+    if not isinstance(call_id, str) or not isinstance(name, str):
+        raise ProviderError(f"The {provider} response contained an invalid tool call.")
+    if not isinstance(arguments_text, str):
+        raise ProviderError(f"The {provider} response contained invalid tool arguments.")
+    try:
+        if len(arguments_text.encode("utf-8")) > 256 * 1024:
+            raise ProviderError(f"The {provider} response contained oversized tool arguments.")
+    except UnicodeError:
+        raise ProviderError(f"The {provider} response contained invalid tool arguments.") from None
+    definition = next((tool for tool in tools if tool.name == name), None)
+    if definition is None:
+        raise ProviderError(f"The {provider} response contained an unknown tool name.")
+    try:
+        validate_structured_output(arguments_text, definition.parameters)
+        arguments = json.loads(arguments_text)
+        return ToolCall(call_id, name, arguments)
+    except StructuredOutputValidationError:
+        raise ProviderError(
+            f"The {provider} response returned tool arguments that failed schema validation."
+        ) from None
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise ProviderError(f"The {provider} response returned invalid tool arguments.") from None
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

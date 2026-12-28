@@ -20,12 +20,14 @@ from unified_ai_client.models import (
     GenerationCompleted,
     GenerationRequest,
     GenerationResponse,
+    Message,
     TextDelta,
 )
 from unified_ai_client.structured_retry import (
     generate_with_json_schema_repair,
     validate_repair_limit,
 )
+from unified_ai_client.tool_calls import parse_native_tool_call
 
 _API_ROOT = "https://api.openai.com/v1"
 _EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -90,7 +92,6 @@ class SIWCResponsesClient:
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Collect a non-stored streaming Responses request to explicit completion."""
         self._ensure_open()
-        self._ensure_request_supported(request)
         return await generate_with_json_schema_repair(
             request,
             self._generate_once,
@@ -103,7 +104,8 @@ class SIWCResponsesClient:
     ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
         """Yield Responses text deltas and completion for unconstrained requests."""
         self._ensure_open()
-        self._ensure_request_supported(request)
+        if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
+            raise UnsupportedFeatureError("SIWC application tool calls are not supported in streaming mode.")
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained SIWC requests are not supported in streaming mode."
@@ -156,6 +158,8 @@ class SIWCResponsesClient:
         raise UnsupportedFeatureError("SIWC Responses does not support mode discovery.")
 
     async def _generate_once(self, request: GenerationRequest) -> GenerationResponse:
+        if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
+            return await self._generate_tool_once(request)
         output: list[str] = []
         finish_reason: str | None = None
         async for kind, value in self._text_events(request):
@@ -167,6 +171,82 @@ class SIWCResponsesClient:
         if not text.strip():
             raise ProviderError("The SIWC Responses API returned empty text.")
         return GenerationResponse(text, finish_reason)
+
+    async def _generate_tool_once(self, request: GenerationRequest) -> GenerationResponse:
+        token = await self._access_token()
+        try:
+            response = await self._http_client.post(
+                f"{_API_ROOT}/responses",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+                json=self._request_body(request, stream=False),
+            )
+        except httpx.TimeoutException as error:
+            raise ProviderError("The SIWC Responses API request timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not connect to the SIWC Responses API.") from error
+        self._raise_for_status(response, "Responses API")
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError) as error:
+            raise ProviderError("The SIWC Responses API returned invalid JSON.") from error
+        return self._parse_tool_completion(payload, request)
+
+    @staticmethod
+    def _parse_tool_completion(payload: object, request: GenerationRequest) -> GenerationResponse:
+        if not isinstance(payload, dict) or payload.get("status") != "completed":
+            raise ProviderError("The SIWC Responses API did not return a completed response.")
+        output = payload.get("output")
+        if not isinstance(output, list):
+            raise ProviderError("The SIWC Responses API returned an invalid output list.")
+
+        calls: list[tuple[object, object, object]] = []
+        text_parts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict):
+                raise ProviderError("The SIWC Responses API returned an invalid output item.")
+            if item.get("type") == "function_call":
+                calls.append((item.get("call_id"), item.get("name"), item.get("arguments")))
+                continue
+            if item.get("type") != "message":
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                raise ProviderError("The SIWC Responses API returned invalid message content.")
+            for part in content:
+                if not isinstance(part, dict):
+                    raise ProviderError("The SIWC Responses API returned an invalid content item.")
+                if part.get("type") == "refusal":
+                    raise ProviderRefusalError("The SIWC model refused the request.")
+                if part.get("type") == "output_text":
+                    text = part.get("text")
+                    if not isinstance(text, str):
+                        raise ProviderError("The SIWC Responses API returned invalid text output.")
+                    text_parts.append(text)
+
+        if len(calls) > 1:
+            raise ProviderError("The SIWC Responses API returned multiple tool calls.")
+        text = "".join(text_parts)
+        if calls:
+            if request.tool_choice == "none":
+                raise ProviderError("The SIWC Responses API returned a tool call when tool_choice was none.")
+            if text:
+                raise ProviderError("The SIWC Responses API mixed text and a tool call.")
+            call_id, name, arguments = calls[0]
+            call = parse_native_tool_call(
+                call_id,
+                name,
+                arguments,
+                request.tools,
+                provider="SIWC Responses API",
+            )
+            return GenerationResponse("", "tool_calls", (call,))
+        if not text.strip():
+            raise ProviderError("The SIWC Responses API returned empty text.")
+        return GenerationResponse(text, "completed")
 
     async def _text_events(self, request: GenerationRequest) -> AsyncIterator[tuple[str, str]]:
         token = await self._access_token()
@@ -225,7 +305,7 @@ class SIWCResponsesClient:
         return token
 
     @staticmethod
-    def _request_body(request: GenerationRequest) -> dict[str, object]:
+    def _request_body(request: GenerationRequest, *, stream: bool = True) -> dict[str, object]:
         instructions: list[str] = []
         input_items: list[dict[str, object]] = []
         for message in request.messages:
@@ -233,20 +313,14 @@ class SIWCResponsesClient:
                 assert isinstance(message.content, str)
                 instructions.append(message.content)
             else:
-                assert message.role in {"user", "assistant"} and isinstance(message.content, str)
-                input_items.append(
-                    {
-                        "role": message.role,
-                        "content": [{"type": "input_text", "text": message.content}],
-                    }
-                )
+                input_items.append(SIWCResponsesClient._message_input(message))
         if not input_items:
             raise ConfigurationError("SIWC requests require at least one user or assistant message.")
         body: dict[str, object] = {
             "model": request.model,
             "input": input_items,
             "store": False,
-            "stream": True,
+            "stream": stream,
         }
         if instructions:
             body["instructions"] = "\n\n".join(instructions)
@@ -261,7 +335,46 @@ class SIWCResponsesClient:
                     "schema": request.json_schema.schema,
                 }
             }
+        if request.tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "name": tool.name,
+                    "parameters": tool.parameters,
+                    "strict": True,
+                    **({"description": tool.description} if tool.description is not None else {}),
+                }
+                for tool in request.tools
+            ]
+            body["tool_choice"] = request.tool_choice
+            body["parallel_tool_calls"] = False
         return body
+
+    @staticmethod
+    def _message_input(message: Message) -> dict[str, object]:
+        if message.role == "tool":
+            return {
+                "type": "function_call_output",
+                "call_id": message.tool_call_id,
+                "output": message.content,
+            }
+        if message.tool_calls:
+            call = message.tool_calls[0]
+            return {
+                "type": "function_call",
+                "call_id": call.id,
+                "name": call.name,
+                "arguments": json.dumps(
+                    call.arguments,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ),
+            }
+        return {
+            "role": message.role,
+            "content": [{"type": "input_text", "text": message.content}],
+        }
 
     @staticmethod
     def _raise_for_status(response: httpx.Response, operation: str) -> None:
@@ -273,13 +386,6 @@ class SIWCResponsesClient:
             f"The SIWC {operation} returned HTTP {response.status_code}.",
             status_code=response.status_code,
         )
-
-    @staticmethod
-    def _ensure_request_supported(request: GenerationRequest) -> None:
-        if request.tools or any(
-            message.role == "tool" or message.tool_calls for message in request.messages
-        ):
-            raise UnsupportedFeatureError("SIWC application tool calls are not supported.")
 
     def _ensure_open(self) -> None:
         if self._closed:

@@ -192,9 +192,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API; it does not use SIWC credentials with a gateway or arbitrary endpoint. It sends `store: false` and `stream: true`, and checks for explicit response completion. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and application tool calls are not supported.
+Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API; it does not use SIWC credentials with a gateway or arbitrary endpoint. Text generation sends `store: false` and `stream: true`, and checks for explicit response completion. Application tool calls use a non-streaming Responses request with local argument validation. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and tool-call streaming are unsupported.
 
-## Handle an ACP application tool call
+## Handle an application tool call
 
 ```python
 from unified_ai_client import GenerationRequest, Message, ToolDefinition
@@ -231,7 +231,7 @@ if response.tool_calls:
     response = await client.generate(follow_up)
 ```
 
-The library validates the returned tool name and arguments against the supplied schema. The application executes the tool and sends its result in a matching `tool` message. This initial ACP implementation supports at most one tool call per response, uses a prompt-mediated format, and does not support tool calls through the OpenAI-compatible adapter.
+The library validates the returned tool name and arguments against the supplied schema. The application executes the tool and sends its result in a matching `tool` message. ACP uses a prompt-mediated format; OpenAI-compatible Chat Completions and SIWC Responses use their native function tool formats. All three currently support at most one tool call per response, and tool calls are not supported in streaming mode.
 
 ## Request strict JSON Schema output
 
@@ -260,7 +260,8 @@ If a provider still returns invalid structured output, the adapter retries with 
 ## Current limits
 
 - The adapter accepts text messages and returns text.
-- The OpenAI-compatible adapter does not support client-defined tool calls. A tool-enabled request or a returned tool call raises `UnsupportedFeatureError`.
+- OpenAI-compatible application tool calls require a supporting endpoint and model. The adapter supports one non-streaming call per response, validates its arguments locally, and rejects multiple returned calls. Tool-enabled streaming is unsupported.
+- SIWC application tool calls require a model that supports function tools. The adapter supports one non-streaming call per response and validates its arguments locally. Tool-enabled streaming is unsupported.
 - The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
 - SIWC supports one local account per app ID. A supported Windows, macOS, or Linux credential manager is required; there is no plaintext fallback. Real account flows have not yet been verified on each operating system.
 

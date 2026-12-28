@@ -14,6 +14,8 @@ from unified_ai_client import (
     ProviderError,
     ProviderRefusalError,
     TextDelta,
+    ToolCall,
+    ToolDefinition,
     UnsupportedFeatureError,
 )
 from unified_ai_client.providers.siwc import SIWCResponsesClient
@@ -164,6 +166,170 @@ async def test_schema_streaming_is_rejected_before_token_lookup() -> None:
             async for _event in client.stream(_request(schema=True)):
                 pass
     assert auth.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_application_tool_call_uses_native_responses_function_format() -> None:
+    auth = FakeAuthenticator()
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "call-1",
+                        "name": "lookup",
+                        "arguments": '{"key":"title"}',
+                    }
+                ],
+            },
+        )
+
+    tool = ToolDefinition(
+        "lookup",
+        {
+            "type": "object",
+            "properties": {"key": {"type": "string"}},
+            "required": ["key"],
+            "additionalProperties": False,
+        },
+        "Look up a key.",
+    )
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(tool,),
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        response = await client.generate(request)
+
+    payload = captured["payload"]
+    assert payload["stream"] is False
+    assert payload["tools"] == [
+        {
+            "type": "function",
+            "name": "lookup",
+            "description": "Look up a key.",
+            "parameters": tool.parameters,
+            "strict": True,
+        }
+    ]
+    assert payload["tool_choice"] == "auto"
+    assert payload["parallel_tool_calls"] is False
+    assert response.tool_calls == (ToolCall("call-1", "lookup", {"key": "title"}),)
+    assert response.finish_reason == "tool_calls"
+
+
+@pytest.mark.asyncio
+async def test_siwc_round_trips_function_call_output() -> None:
+    auth = FakeAuthenticator()
+    captured: dict[str, object] = {}
+    tool = ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False})
+    call = ToolCall("call-1", "lookup", {})
+    request = GenerationRequest(
+        model="account-model",
+        messages=(
+            Message("user", "Use a tool."),
+            Message("assistant", None, tool_calls=(call,)),
+            Message("tool", "result", tool_call_id=call.id),
+        ),
+        tools=(tool,),
+        tool_choice="none",
+    )
+
+    def handler(http_request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(http_request.content)
+        return httpx.Response(
+            200,
+            json={"status": "completed", "output": [{
+                "type": "message",
+                "content": [{"type": "output_text", "text": "Done."}],
+            }]},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        response = await client.generate(request)
+
+    payload = captured["payload"]
+    assert payload["tool_choice"] == "none"
+    assert payload["input"] == [
+        {"role": "user", "content": [{"type": "input_text", "text": "Use a tool."}]},
+        {"type": "function_call", "call_id": "call-1", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call-1", "output": "result"},
+    ]
+    assert response.text == "Done."
+
+
+@pytest.mark.asyncio
+async def test_siwc_stream_rejects_application_tools_before_token_lookup() -> None:
+    auth = FakeAuthenticator()
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200)))
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False}),),
+    )
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="streaming"):
+            async for _event in client.stream(request):
+                pass
+    assert auth.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_siwc_rejects_multiple_function_calls_without_dropping_any() -> None:
+    calls = [
+        {"type": "function_call", "call_id": "call-1", "name": "lookup", "arguments": "{}"},
+        {"type": "function_call", "call_id": "call-2", "name": "lookup", "arguments": "{}"},
+    ]
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={"status": "completed", "output": calls})
+        )
+    )
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(ToolDefinition("lookup", {"type": "object", "properties": {}, "additionalProperties": False}),),
+    )
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="multiple tool calls"):
+            await client.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_siwc_rejects_tool_arguments_that_fail_the_supplied_schema() -> None:
+    output = [{
+        "type": "function_call",
+        "call_id": "call-1",
+        "name": "lookup",
+        "arguments": '{"other":true}',
+    }]
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={"status": "completed", "output": output})
+        )
+    )
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Use a tool."),),
+        tools=(
+            ToolDefinition(
+                "lookup",
+                {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"], "additionalProperties": False},
+            ),
+        ),
+    )
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="tool arguments that failed schema validation"):
+            await client.generate(request)
 
 
 @pytest.mark.asyncio

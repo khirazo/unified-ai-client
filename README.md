@@ -49,15 +49,15 @@ Choose one of two configuration paths:
 - **Application-managed settings:** instantiate `OpenAICompatibleClient`, `AcpClient`, or `SIWCResponsesClient` directly and pass the values your application manages.
 - **Library-managed TOML profiles:** use `load_profile()` or `load_profiles()` and `create_client()` from `unified_ai_client.config`. This supports the same non-secret profile settings used by the CLI. Credentials remain in environment variables or the OS credential manager.
 
-The [library quickstart](docs/library-quickstart.md) documents both paths, generation and streaming, discovery of models/efforts/modes, structured output, ACP application tool calls, authentication, errors, and provider limits. The [`unified-ai-client.example.toml`](unified-ai-client.example.toml) file shows all provider profile shapes.
+The [library quickstart](docs/library-quickstart.md) documents both paths, generation and streaming, discovery of models/efforts/modes, structured output, application tool calls, authentication, errors, and provider limits. The [`unified-ai-client.example.toml`](unified-ai-client.example.toml) file shows all provider profile shapes.
 
 ## Provider coverage
 
 | Provider | Generation | Streaming | Model discovery | Effort and mode discovery | Application tool calls |
 | --- | --- | --- | --- | --- | --- |
-| OpenAI-compatible Chat Completions | Yes | Yes | Endpoint `/models` route | Explicitly unsupported | Unsupported |
+| OpenAI-compatible Chat Completions | Yes | Yes | Endpoint `/models` route | Explicitly unsupported | Yes; non-streaming, one call per response |
 | ACP agent | Yes | Text requests | Session options | Session options | Yes; application executes tools |
-| SIWC Responses | Yes | Yes | Account-visible models | Known effort candidates; modes unsupported | Unsupported |
+| SIWC Responses | Yes | Yes | Account-visible models | Known effort candidates; modes unsupported | Yes; non-streaming, one call per response |
 
 Provider features differ. Unsupported features raise `UnsupportedFeatureError`; discovery results do not guarantee that every listed option works for every model. Strict JSON Schema output is validated locally. See the quickstart for details and current constraints.
 
