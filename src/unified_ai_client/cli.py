@@ -110,6 +110,9 @@ async def complete_text(
     prompt: str,
     *,
     stream: bool = False,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    stop: tuple[str, ...] = (),
     output: TextIO | None = None,
 ) -> None:
     """Send a raw prompt through an OpenAI-compatible Text Completions endpoint."""
@@ -121,7 +124,13 @@ async def complete_text(
     if not isinstance(client, OpenAICompatibleClient):
         raise ConfigurationError("The complete command requires an OpenAI-compatible profile.")
     destination = output or sys.stdout
-    request = TextCompletionRequest(profile.model, prompt)
+    request = TextCompletionRequest(
+        profile.model,
+        prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        stop=stop or None,
+    )
     async with client:
         if stream:
             async for event in client.stream_text(request):
@@ -181,6 +190,11 @@ def _parser() -> argparse.ArgumentParser:
     complete_parser.add_argument("--profile", required=True)
     complete_parser.add_argument("--prompt", required=True)
     complete_parser.add_argument("--stream", action="store_true")
+    complete_parser.add_argument("--temperature", type=float)
+    complete_parser.add_argument("--max-tokens", type=int)
+    complete_parser.add_argument(
+        "--stop", action="append", default=[], help="stop sequence; may be repeated"
+    )
     worker_parser = subparsers.add_parser(
         "worker", help="send multiple independent prompts over one ACP worker"
     )
@@ -209,7 +223,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ask":
             asyncio.run(ask(profile, args.prompt, stream=args.stream))
         elif args.command == "complete":
-            asyncio.run(complete_text(profile, args.prompt, stream=args.stream))
+            asyncio.run(
+                complete_text(
+                    profile,
+                    args.prompt,
+                    stream=args.stream,
+                    temperature=args.temperature,
+                    max_tokens=args.max_tokens,
+                    stop=tuple(args.stop),
+                )
+            )
         elif args.command == "worker":
             asyncio.run(ask_with_worker(profile, tuple(args.prompt)))
         else:
@@ -217,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
     except ClientError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("error: interrupted", file=sys.stderr)
+        return 130
     return 0
 
 

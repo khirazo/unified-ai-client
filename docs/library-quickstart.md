@@ -26,12 +26,13 @@ uv run unified-ai-client ask --config unified-ai-client.toml --profile local --p
 uv run unified-ai-client ask --config unified-ai-client.toml --profile codex --prompt "Summarize this workspace." --stream
 uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a short greeting:"
 uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a short greeting:" --stream
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "<application prompt>" --stream --max-tokens 128 --stop "<application stop sequence>"
 uv run unified-ai-client worker --config unified-ai-client.toml --profile codex --prompt "First independent request." --prompt "Second independent request."
 uv run unified-ai-client list models --config unified-ai-client.toml --profile codex
 uv run --extra siwc unified-ai-client list efforts --config unified-ai-client.toml --profile chatgpt
 ```
 
-Use `complete` to manually exercise an OpenAI-compatible `/completions` endpoint with a raw prompt. Use `worker` with an ACP profile and multiple `--prompt` values to run fresh sessions over one reused process and connection. This checks that the selected agent can handle sequential worker operations; it does not claim compatibility for other agents or operating systems.
+Use `complete` to manually exercise an OpenAI-compatible `/completions` endpoint with a raw prompt. `--temperature`, `--max-tokens`, and repeatable `--stop` options map to the corresponding request controls. For a specialized model, pass the exact prompt and stop sequences used by the consuming application; the CLI does not add model-specific prompt formatting. Use `worker` with an ACP profile and multiple `--prompt` values to run fresh sessions over one reused process and connection. This checks that the selected agent can handle sequential worker operations; it does not claim compatibility for other agents or operating systems.
 
 OpenAI-compatible API keys stay in environment variables; set the variable named by `api_key_env`. SIWC opens the system browser the first time its profile is used and stores tokens in the supported OS credential manager. The CLI prints response text to stdout and safe errors to stderr. It does not enable application tool calls.
 

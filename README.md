@@ -69,10 +69,11 @@ The `unified-ai-client` command is a convenience for validating profiles and pro
 uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Say hello."
 uv run unified-ai-client list models --config unified-ai-client.toml --profile local
 uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a greeting:"
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "<application prompt>" --stream --max-tokens 128 --stop "<application stop sequence>"
 uv run unified-ai-client worker --config unified-ai-client.toml --profile codex --prompt "First independent request." --prompt "Second independent request."
 ```
 
-`complete` exercises the OpenAI-compatible raw-prompt `/completions` API. `worker` runs each prompt in a fresh ACP session while reusing one process and connection, so it can be used to check an agent's worker compatibility.
+`complete` exercises the OpenAI-compatible raw-prompt `/completions` API; it accepts `--temperature`, `--max-tokens`, and repeatable `--stop` controls. Specialized models may require the prompt format used by the consuming application. `worker` runs each prompt in a fresh ACP session while reusing one process and connection, so it can be used to check an agent's worker compatibility.
 
 Start from [`unified-ai-client.example.toml`](unified-ai-client.example.toml). Put API keys in the environment variable named by `api_key_env`, not in TOML.
 

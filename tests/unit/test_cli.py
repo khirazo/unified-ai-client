@@ -479,10 +479,53 @@ def test_main_accepts_complete_command_arguments(
     monkeypatch.setattr(cli, "create_client", lambda _: _return_client(client))
 
     status = cli.main(
-        ["complete", "--config", str(config), "--profile", "local", "--prompt", "raw prompt"]
+        [
+            "complete",
+            "--config",
+            str(config),
+            "--profile",
+            "local",
+            "--prompt",
+            "raw prompt",
+            "--temperature",
+            "0.2",
+            "--max-tokens",
+            "64",
+            "--stop",
+            "END",
+            "--stop",
+            "STOP",
+        ]
     )
 
     captured = capsys.readouterr()
     assert status == 0
     assert captured.out == "completion\n"
     assert captured.err == ""
+    assert client.request == TextCompletionRequest(
+        "m", "raw prompt", temperature=0.2, max_tokens=64, stop=("END", "STOP")
+    )
+
+
+def test_main_reports_keyboard_interrupt_without_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write_config(
+        tmp_path / "config.toml",
+        '[profiles.local]\nprovider="openai-compatible"\nbase_url="http://localhost/v1"\nmodel="m"\n',
+    )
+
+    def interrupt(awaitable: object) -> None:
+        getattr(awaitable, "close")()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.asyncio, "run", interrupt)
+
+    status = cli.main(
+        ["complete", "--config", str(config), "--profile", "local", "--prompt", "raw prompt"]
+    )
+
+    captured = capsys.readouterr()
+    assert status == 130
+    assert captured.out == ""
+    assert captured.err == "error: interrupted\n"
