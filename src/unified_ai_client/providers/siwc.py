@@ -399,9 +399,25 @@ class SIWCResponsesClient:
             payload = response.json()
         except (json.JSONDecodeError, ValueError):
             return f"error_metadata=unavailable, content_type={content_type}, response_format=non_json"
-        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            payload_type = "array" if isinstance(payload, list) else type(payload).__name__
+            return (
+                f"error_metadata=unavailable, content_type={content_type}, "
+                f"response_format=json, payload_type={payload_type}"
+            )
+        error = payload.get("error")
         if not isinstance(error, dict):
-            return f"error_metadata=unavailable, content_type={content_type}, response_format=json"
+            top_level_fields = sorted(
+                field
+                for field in payload
+                if field in {"error", "detail", "message", "code", "type", "param", "status", "id"}
+            )
+            fields = ",".join(top_level_fields) or "none"
+            error_type = type(error).__name__ if "error" in payload else "missing"
+            return (
+                f"error_metadata=unavailable, content_type={content_type}, "
+                f"response_format=json, top_level_fields={fields}, error_field_type={error_type}"
+            )
         details: list[str] = []
         for field, label in (("type", "type"), ("code", "code"), ("param", "parameter")):
             value = error.get(field)
