@@ -392,19 +392,29 @@ class SIWCResponsesClient:
 
     @staticmethod
     def _safe_error_metadata(response: httpx.Response) -> str:
+        content_type = response.headers.get("content-type", "unknown").split(";", 1)[0].strip()
+        if not re.fullmatch(r"[A-Za-z0-9.+/_-]{1,80}", content_type):
+            content_type = "other"
         try:
             payload = response.json()
         except (json.JSONDecodeError, ValueError):
-            return ""
+            return f"error_metadata=unavailable, content_type={content_type}, response_format=non_json"
         error = payload.get("error") if isinstance(payload, dict) else None
         if not isinstance(error, dict):
-            return ""
+            return f"error_metadata=unavailable, content_type={content_type}, response_format=json"
         details: list[str] = []
         for field, label in (("type", "type"), ("code", "code"), ("param", "parameter")):
             value = error.get(field)
             if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,80}", value):
                 details.append(f"{label}={value}")
-        return ", ".join(details)
+        if details:
+            return ", ".join(details)
+        fields = sorted(field for field in error if field in {"type", "code", "param", "message"})
+        field_list = ",".join(fields) or "none"
+        return (
+            f"error_metadata=unavailable, content_type={content_type}, "
+            f"response_format=json, error_fields={field_list}"
+        )
 
     def _ensure_open(self) -> None:
         if self._closed:

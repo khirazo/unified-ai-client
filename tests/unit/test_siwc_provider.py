@@ -341,6 +341,37 @@ async def test_siwc_bad_request_exposes_safe_error_metadata_only() -> None:
 
 
 @pytest.mark.asyncio
+async def test_siwc_bad_request_reports_safe_shape_when_error_code_is_missing() -> None:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                400,
+                headers={"content-type": "application/json"},
+                json={"error": {"message": "Sensitive request detail must not be shown."}},
+            )
+        )
+    )
+    async with SIWCResponsesClient(FakeAuthenticator(), http_client=http_client) as client:
+        with pytest.raises(ProviderError) as exc_info:
+            await client.generate(
+                GenerationRequest(
+                    model="test-model",
+                    messages=(Message("user", "Use the test tool."),),
+                    tools=(
+                        ToolDefinition(
+                            "lookup",
+                            {"type": "object", "properties": {}, "additionalProperties": False},
+                        ),
+                    ),
+                )
+            )
+
+    assert "response_format=json" in str(exc_info.value)
+    assert "error_fields=message" in str(exc_info.value)
+    assert "Sensitive request detail" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
 async def test_siwc_rejects_tool_arguments_that_fail_the_supplied_schema() -> None:
     output = [{
         "type": "function_call",
