@@ -107,3 +107,11 @@ for line in sys.stdin:
                 "error": {"code": -32601, "message": "Method not found"},
             }
         )
+
+if os.environ.get("FAKE_ACP_EXIT_BULK") == "1":
+    sys.stdout.write("x" * (1024 * 1024))
+    sys.stdout.flush()
+    marker = os.environ.get("FAKE_ACP_EXIT_MARKER")
+    if marker:
+        with open(marker, "w", encoding="utf-8") as marker_file:
+            marker_file.write("finished")

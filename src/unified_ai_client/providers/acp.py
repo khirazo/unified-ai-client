@@ -376,6 +376,7 @@ class AcpClient:
     @asynccontextmanager
     async def _agent_transport(self) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
         job = None
+        reader_drain: asyncio.Task[bytes] | None = None
         command = self._command
         if sys.platform == "win32":
             from unified_ai_client.providers._windows_job import WindowsProcessJob
@@ -392,14 +393,22 @@ class AcpClient:
                 stderr=asyncio.subprocess.DEVNULL,
                 shutdown_timeout=0.1 if job is not None else 2.0,
             ) as (reader, writer, _process):
-                if job is not None:
-                    ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
-                    if ready != b"UNIFIED_AI_CLIENT_WINDOWS_JOB_READY\n":
-                        raise ProviderError("Could not initialize Windows ACP process cleanup.")
-                yield reader, writer
+                try:
+                    if job is not None:
+                        ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
+                        if ready != b"UNIFIED_AI_CLIENT_WINDOWS_JOB_READY\n":
+                            raise ProviderError("Could not initialize Windows ACP process cleanup.")
+                    yield reader, writer
+                finally:
+                    reader_drain = asyncio.create_task(reader.read())
         finally:
-            if job is not None:
-                job.close()
+            try:
+                if reader_drain is not None:
+                    with suppress(Exception):
+                        await reader_drain
+            finally:
+                if job is not None:
+                    job.close()
 
     async def _apply_session_options(
         self,

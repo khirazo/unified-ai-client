@@ -280,6 +280,26 @@ async def test_acp_discovery_launches_windows_cmd_launcher(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows subprocess pipe cleanup")
+async def test_acp_discovery_drains_agent_output_during_shutdown(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    exit_marker = tmp_path / "agent-finished.txt"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_EXIT_BULK": "1",
+            "FAKE_ACP_EXIT_MARKER": str(exit_marker),
+        },
+    ) as client:
+        await client.list_models()
+
+    assert exit_marker.read_text(encoding="utf-8") == "finished"
+
+
+@pytest.mark.asyncio
 async def test_closing_acp_stream_cancels_the_active_prompt(tmp_path: Path) -> None:
     trace_path = tmp_path / "acp-trace.jsonl"
     fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
