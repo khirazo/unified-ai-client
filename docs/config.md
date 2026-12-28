@@ -8,11 +8,11 @@ For client tools, consider setting `acp.workspace` to an operator-created, nearl
 
 The repository contains `.acp-workspace/.gitignore`, so a fresh checkout has the default directory while ignoring its other contents. Relative paths are resolved from the gateway process working directory, not the configuration file directory; direct gateway launches from elsewhere must supply an existing workspace. Existing explicit `workspace` settings, including `./workspace`, continue to take precedence; no files are moved automatically.
 
-The deprecated `acpbox` gateway used a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. The remaining gateway config example is retained for source migration only.
+The deprecated `acpbox` gateway used a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. Its root-level YAML template has been removed; the structure below is historical reference material only.
 
 See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and its limits. See the [agent validation runbook](validation.md) for the isolated direct-gateway and client E2E procedure.
 
-`config.example.yaml` contains legacy ACP gateway settings. Do not use it to configure the library. Keep credentials out of configuration files.
+Do not use the historical gateway structure below to configure the library. Library profiles are documented in the [quickstart](library-quickstart.md). Keep credentials out of configuration files.
 
 ## YAML structure
 
