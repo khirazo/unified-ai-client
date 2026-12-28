@@ -33,6 +33,27 @@ def _request() -> GenerationRequest:
 
 
 @pytest.mark.asyncio
+async def test_list_models_reads_openai_catalog_ids() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "model-a", "owned_by": "local"}, {"id": "model-b"}]},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient(
+        "https://provider.example/v1", http_client=http_client
+    ) as client:
+        models = await client.list_models()
+
+    assert [(model.model_id, model.owned_by) for model in models] == [
+        ("model-a", "local"),
+        ("model-b", None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_generate_validates_json_schema_response_and_sends_strict_format() -> None:
     request_body: dict[str, object] = {}
 
@@ -132,6 +153,28 @@ async def test_stream_rejects_schema_request_before_opening_http_request() -> No
         with pytest.raises(UnsupportedFeatureError, match="not supported in streaming mode"):
             async for _ in client.stream(_request()):
                 pass
+
+    assert not request_started
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_rejects_common_effort_before_http_request() -> None:
+    request_started = False
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal request_started
+        request_started = True
+        return httpx.Response(200, json={})
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Say hello."),),
+        effort="high",
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="common effort"):
+            await client.generate(request)
 
     assert not request_started
 

@@ -119,6 +119,7 @@ class GenerationRequest:
     json_schema: JsonSchemaFormat | None = None
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: Literal["auto", "none"] = "auto"
+    effort: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -152,6 +153,10 @@ class GenerationRequest:
             raise ConfigurationError("Tool definitions exceed the 128 KiB limit.")
         if not isinstance(self.tool_choice, str) or self.tool_choice not in {"auto", "none"}:
             raise ConfigurationError("tool_choice must be 'auto' or 'none'.")
+        if self.effort is not None and (
+            not isinstance(self.effort, str) or not self.effort.strip()
+        ):
+            raise ConfigurationError("effort must be a non-empty string or None.")
         if self.json_schema is not None and tools:
             raise ConfigurationError("JSON Schema output and application tools cannot be requested together.")
 

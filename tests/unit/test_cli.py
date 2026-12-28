@@ -12,6 +12,7 @@ import pytest
 from unified_ai_client.errors import ConfigurationError
 from unified_ai_client.models import GenerationCompleted, GenerationRequest, GenerationResponse, TextDelta
 from unified_ai_client import cli
+from unified_ai_client.config import create_client, load_profile
 
 
 def _write_config(path: Path, text: str) -> Path:
@@ -58,6 +59,63 @@ def test_checked_in_example_config_loads_all_provider_profiles() -> None:
     profiles = cli.load_profiles(example)
 
     assert set(profiles) == {"local", "codex", "chatgpt"}
+
+
+def test_public_profile_api_loads_one_profile_and_creates_default_acp_workspace(tmp_path: Path) -> None:
+    config = _write_config(
+        tmp_path / "settings.toml",
+        '[profiles.agent]\nprovider="acp"\ncommand=["fake-agent"]\nmodel="model-id"\n',
+    )
+
+    profile = load_profile(config, "agent")
+    client = asyncio.run(create_client(profile))
+
+    assert profile.cwd == tmp_path / ".acp-workspace"
+    assert profile.config_directory == tmp_path
+    assert (tmp_path / ".acp-workspace").is_dir()
+    assert client._cwd == tmp_path / ".acp-workspace"
+    asyncio.run(client.aclose())
+
+
+def test_siwc_profile_accepts_effort_and_openai_profile_rejects_it(tmp_path: Path) -> None:
+    config = _write_config(
+        tmp_path / "settings.toml",
+        '[profiles.chatgpt]\nprovider="siwc"\napp_id="app"\napp_name="App"\nmodel="m"\neffort="high"\n',
+    )
+
+    assert load_profile(config, "chatgpt").effort == "high"
+
+    invalid = _write_config(
+        tmp_path / "invalid.toml",
+        '[profiles.remote]\nprovider="openai-compatible"\nbase_url="http://localhost/v1"\nmodel="m"\neffort="high"\n',
+    )
+    with pytest.raises(ConfigurationError, match="unsupported fields"):
+        load_profile(invalid, "remote")
+
+
+def test_list_options_prints_adapter_model_choices(monkeypatch: pytest.MonkeyPatch) -> None:
+    class DiscoveryClient:
+        async def __aenter__(self) -> DiscoveryClient:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def list_models(self) -> tuple[object, ...]:
+            from unified_ai_client.providers.acp import AcpOption
+
+            return (AcpOption("model-id", "Model Name"),)
+
+    async def fake_create_client(_: cli.BackendProfile) -> DiscoveryClient:
+        return DiscoveryClient()
+
+    monkeypatch.setattr(cli, "create_client", fake_create_client)
+    output = io.StringIO()
+    profile = cli.BackendProfile(name="agent", provider="acp", model="model-id")
+
+    asyncio.run(cli.list_options(profile, "models", output=output))
+
+    assert output.getvalue() == "model-id\tModel Name\n"
 
 
 @pytest.mark.parametrize(

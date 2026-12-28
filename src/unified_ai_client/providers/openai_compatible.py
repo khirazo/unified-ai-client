@@ -3,6 +3,7 @@
 import json
 import math
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -24,6 +25,14 @@ from unified_ai_client.structured_retry import (
     generate_with_json_schema_repair,
     validate_repair_limit,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAICompatibleModel:
+    """A model listed by an OpenAI-compatible endpoint."""
+
+    model_id: str
+    owned_by: str | None = None
 
 
 class OpenAICompatibleClient:
@@ -75,6 +84,51 @@ class OpenAICompatibleClient:
         self._closed = True
         if self._owns_http_client:
             await self._http_client.aclose()
+
+    async def list_models(self) -> tuple[OpenAICompatibleModel, ...]:
+        """List models exposed by the configured endpoint's `/models` route."""
+        self._ensure_open()
+        try:
+            response = await self._http_client.get(
+                f"{self._base_url}/models",
+                headers=self._headers(),
+            )
+        except httpx.TimeoutException as error:
+            raise ProviderError("The OpenAI-compatible model catalog request timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not load the OpenAI-compatible model catalog.") from error
+        self._raise_for_status(response)
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError) as error:
+            raise ProviderError("The OpenAI-compatible model catalog returned invalid JSON.") from error
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            raise ProviderError("The OpenAI-compatible model catalog response has an invalid shape.")
+        models: list[OpenAICompatibleModel] = []
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+                continue
+            owned_by = item.get("owned_by")
+            models.append(
+                OpenAICompatibleModel(
+                    item["id"],
+                    owned_by if isinstance(owned_by, str) else None,
+                )
+            )
+        return tuple(models)
+
+    async def list_efforts(self) -> tuple[str, ...]:
+        """Reject effort discovery because compatible endpoints vary by provider."""
+        self._ensure_open()
+        raise UnsupportedFeatureError(
+            "The OpenAI-compatible adapter does not define a common effort catalog."
+        )
+
+    async def list_modes(self) -> tuple[str, ...]:
+        """Reject mode discovery because compatible endpoints have no common modes API."""
+        self._ensure_open()
+        raise UnsupportedFeatureError("The OpenAI-compatible adapter does not support mode discovery.")
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a schema-validated response, repairing invalid structured output."""
@@ -288,6 +342,10 @@ class OpenAICompatibleClient:
 
     @staticmethod
     def _ensure_tools_supported(request: GenerationRequest) -> None:
+        if request.effort is not None:
+            raise UnsupportedFeatureError(
+                "The OpenAI-compatible adapter does not support a common effort setting."
+            )
         if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
             raise UnsupportedFeatureError(
                 "Application tool calls are not supported by the OpenAI-compatible adapter yet."

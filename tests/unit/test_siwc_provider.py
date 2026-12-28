@@ -75,6 +75,30 @@ async def test_generate_uses_non_stored_streaming_responses_contract() -> None:
 
 
 @pytest.mark.asyncio
+async def test_effort_is_sent_as_responses_reasoning_configuration() -> None:
+    body = SIWCResponsesClient._request_body(
+        GenerationRequest(
+            model="account-model",
+            messages=(Message("user", "Say hello."),),
+            effort="high",
+        )
+    )
+
+    assert body["reasoning"] == {"effort": "high"}
+
+
+@pytest.mark.asyncio
+async def test_list_efforts_returns_static_candidates_without_authentication() -> None:
+    auth = FakeAuthenticator()
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(500)))
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        efforts = await client.list_efforts()
+
+    assert efforts == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    assert auth.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_stream_yields_text_deltas_and_completion() -> None:
     auth = FakeAuthenticator()
 

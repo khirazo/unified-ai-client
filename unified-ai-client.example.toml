@@ -8,7 +8,7 @@ api_key_env = "LOCAL_LLM_API_KEY"
 [profiles.codex]
 provider = "acp"
 command = ["codex-acp"]
-cwd = "."
+cwd = ".acp-workspace"
 model = "model-id-advertised-by-the-agent"
 
 [profiles.chatgpt]

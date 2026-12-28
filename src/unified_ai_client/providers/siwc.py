@@ -28,6 +28,7 @@ from unified_ai_client.structured_retry import (
 )
 
 _API_ROOT = "https://api.openai.com/v1"
+_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 class AccessTokenProvider(Protocol):
@@ -144,6 +145,16 @@ class SIWCResponsesClient:
                 result.append(SIWCModel(slug, display_name if isinstance(display_name, str) else slug))
         return tuple(result)
 
+    async def list_efforts(self) -> tuple[str, ...]:
+        """Return known Responses effort values; model support can vary."""
+        self._ensure_open()
+        return _EFFORTS
+
+    async def list_modes(self) -> tuple[str, ...]:
+        """Reject mode discovery because Responses does not expose session modes."""
+        self._ensure_open()
+        raise UnsupportedFeatureError("SIWC Responses does not support mode discovery.")
+
     async def _generate_once(self, request: GenerationRequest) -> GenerationResponse:
         output: list[str] = []
         finish_reason: str | None = None
@@ -239,6 +250,8 @@ class SIWCResponsesClient:
         }
         if instructions:
             body["instructions"] = "\n\n".join(instructions)
+        if request.effort is not None:
+            body["reasoning"] = {"effort": request.effort}
         if request.json_schema is not None:
             body["text"] = {
                 "format": {

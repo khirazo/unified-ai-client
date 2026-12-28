@@ -2,6 +2,8 @@
 
 The `unified_ai_client` package provides asynchronous adapters for OpenAI-compatible Chat Completions APIs, ACP agents, and Sign in with ChatGPT (SIWC).
 
+Applications can either manage their own settings and pass selected values to provider constructors, or reuse the library's optional TOML profile loader and client factory. The profile API is available from `unified_ai_client`; it does not require importing or launching the CLI.
+
 ## Install for development
 
 ```bash
@@ -18,9 +20,30 @@ The optional validation CLI reads non-secret profiles from TOML. Copy [`unified-
 uv sync --extra siwc
 unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Reply with a short greeting."
 unified-ai-client ask --config unified-ai-client.toml --profile codex --prompt "Summarize this workspace." --stream
+unified-ai-client list models --config unified-ai-client.toml --profile codex
+unified-ai-client list efforts --config unified-ai-client.toml --profile chatgpt
 ```
 
 OpenAI-compatible API keys stay in environment variables; set the variable named by `api_key_env`. SIWC opens the system browser the first time its profile is used and stores tokens in the supported OS credential manager. The CLI prints response text to stdout and safe errors to stderr. It does not enable application tool calls.
+
+Applications can use the same profile API directly:
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.config import create_client, load_profile
+
+
+async def use_profile() -> None:
+    profile = load_profile("unified-ai-client.toml", "local")
+    request = GenerationRequest("your-model", (Message("user", "Say hello."),))
+    async with await create_client(profile) as client:
+        response = await client.generate(request)
+        print(response.text)
+```
+
+`load_profiles(path)` loads all named profiles. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.acp-workspace` next to the TOML file. Applications that manage configuration themselves can continue constructing provider adapters directly.
+
+Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are a static candidate list, so a model may reject a listed value. Discovery uses the same adapter credentials and cleans up ACP processes after listing.
 
 ## Generate a response
 

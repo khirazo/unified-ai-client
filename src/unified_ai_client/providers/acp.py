@@ -6,6 +6,7 @@ import math
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 import acp
@@ -60,6 +61,23 @@ class _ClientCallbacks:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class AcpOption:
+    """One model, mode, or effort value advertised by an ACP agent."""
+
+    value: str
+    display_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class AcpDiscovery:
+    """Options advertised by one newly created ACP session."""
+
+    models: tuple[AcpOption, ...] | None
+    modes: tuple[AcpOption, ...] | None
+    efforts: tuple[AcpOption, ...] | None
+
+
 class AcpClient:
     """Generate text through an ACP agent, reusing each session for schema repairs."""
 
@@ -109,9 +127,76 @@ class AcpClient:
         """Mark the adapter closed; subprocesses are scoped to individual requests."""
         self._closed = True
 
+    async def discover(self) -> AcpDiscovery:
+        """Start a temporary ACP session and return only safe selectable options."""
+        self._ensure_open()
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                async with self._agent_transport() as (reader, writer):
+                    connection = acp.connect_to_agent(_ClientCallbacks(), writer, reader)
+                    try:
+                        await connection.initialize(
+                            protocol_version=1,
+                            client_capabilities={},
+                            client_info={"name": "unified-ai-client", "version": "0.0.0"},
+                        )
+                        session = await connection.new_session(
+                            cwd=str(self._cwd),
+                            mcp_servers=[],
+                        )
+                        models = None
+                        if session.models is not None:
+                            models = tuple(
+                                AcpOption(item.model_id, item.name)
+                                for item in session.models.available_models
+                            )
+                        modes = None
+                        if session.modes is not None:
+                            modes = tuple(
+                                AcpOption(item.mode_id, item.name)
+                                for item in session.modes.available_modes
+                            )
+                        efforts = _config_options(session.config_options, "thought_level")
+                        config_modes = _config_options(session.config_options, "mode")
+                        if config_modes is not None:
+                            modes = config_modes
+                        return AcpDiscovery(models, modes, efforts)
+                    finally:
+                        await connection.close()
+        except TimeoutError as error:
+            raise ProviderError("The ACP discovery request timed out.") from error
+        except acp.RequestError as error:
+            if error.code == acp.RequestError.auth_required().code:
+                raise AuthenticationError("The ACP agent requires authentication.") from error
+            raise ProviderError("The ACP agent rejected the discovery request.") from error
+        except (OSError, RuntimeError) as error:
+            raise ProviderError("Could not communicate with the ACP agent.") from error
+
+    async def list_models(self) -> tuple[AcpOption, ...]:
+        """List selectable models advertised by the ACP agent."""
+        options = (await self.discover()).models
+        if options is None:
+            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
+        return options
+
+    async def list_modes(self) -> tuple[AcpOption, ...]:
+        """List selectable modes advertised by the ACP agent."""
+        options = (await self.discover()).modes
+        if options is None:
+            raise UnsupportedFeatureError("The ACP agent does not advertise session modes.")
+        return options
+
+    async def list_efforts(self) -> tuple[AcpOption, ...]:
+        """List thought-level choices advertised by the ACP agent."""
+        options = (await self.discover()).efforts
+        if options is None:
+            raise UnsupportedFeatureError("The ACP agent does not advertise effort options.")
+        return options
+
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a completed ACP response, hiding invalid structured-output attempts."""
         self._ensure_open()
+        self._ensure_effort_supported(request)
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 return await self._generate_request(request)
@@ -130,6 +215,7 @@ class AcpClient:
     ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
         """Yield ACP text updates and a completion event for unconstrained requests."""
         self._ensure_open()
+        self._ensure_effort_supported(request)
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained ACP requests are not supported in streaming mode."
@@ -309,6 +395,11 @@ class AcpClient:
         if self._closed:
             raise ConfigurationError("The ACP client is closed.")
 
+    @staticmethod
+    def _ensure_effort_supported(request: GenerationRequest) -> None:
+        if request.effort is not None:
+            raise UnsupportedFeatureError("ACP effort selection is not available yet.")
+
 
 def _initial_prompt(request: GenerationRequest) -> str:
     if request.tools:
@@ -363,6 +454,27 @@ def _initial_prompt(request: GenerationRequest) -> str:
     return (
         f"{messages}\n\nReturn only one JSON document conforming to this JSON Schema:\n{schema}"
     )
+
+
+def _config_options(options: object, category: str) -> tuple[AcpOption, ...] | None:
+    if not isinstance(options, list):
+        return None
+    for item in options:
+        selector = getattr(item, "root", item)
+        if getattr(selector, "category", None) != category:
+            continue
+        result: list[AcpOption] = []
+        for choice in getattr(selector, "options", ()):
+            choices = (choice,) if isinstance(getattr(choice, "value", None), str) else getattr(
+                choice, "options", ()
+            )
+            for value in choices:
+                option_value = getattr(value, "value", None)
+                display_name = getattr(value, "name", None)
+                if isinstance(option_value, str) and isinstance(display_name, str):
+                    result.append(AcpOption(option_value, display_name))
+        return tuple(result)
+    return None
 
 
 def _response_fields(
