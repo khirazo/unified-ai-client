@@ -9,18 +9,18 @@ api_key_env = "LOCAL_LLM_API_KEY"
 provider = "acp"
 command = ["npx", "-y", "@agentclientprotocol/codex-acp@2.5.0"]
 model = "model-id-advertised-by-the-agent"
-cwd = ".acp-workspace"
+cwd = ".unified-ai-client-workspace"
 
 [profiles.claude]
 provider = "acp"
 command = ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.101.0"]
-cwd = ".acp-workspace"
+cwd = ".unified-ai-client-workspace"
 model = "model-id-advertised-by-the-agent"
 
 [profiles.bob]
 provider = "acp"
 command = ["bob", "acp"]
-cwd = ".acp-workspace"
+cwd = ".unified-ai-client-workspace"
 mode = "ask"
 router_model = "bob-auto"
 model = "bob-auto"

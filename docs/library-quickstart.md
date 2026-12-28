@@ -45,7 +45,7 @@ async def use_profile() -> None:
         print(response.text)
 ```
 
-`load_profiles(path)` loads all named profiles as a dictionary keyed by profile name. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.acp-workspace` next to the TOML file. The profile API creates the adapter, but the application still creates each `GenerationRequest`, using `profile.model` and optionally `profile.effort` as shown above.
+`load_profiles(path)` loads all named profiles as a dictionary keyed by profile name. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.unified-ai-client-workspace` next to the TOML file. The profile API creates the adapter, but the application still creates each `GenerationRequest`, using `profile.model` and optionally `profile.effort` as shown above.
 
 If the application owns its settings, pass only the chosen values into a constructor instead. This avoids making the library's TOML schema part of the application's configuration contract:
 
@@ -192,7 +192,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API; it does not use SIWC credentials with a gateway or arbitrary endpoint. Text generation sends `store: false` and `stream: true`, and checks for explicit response completion. Application tool calls use a non-streaming Responses request with local argument validation. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and tool-call streaming are unsupported.
+Call `await auth.logout()` to attempt remote refresh-token revocation and clear the local account tokens. Its boolean result reports whether remote revocation was confirmed. The SIWC adapter only connects to OpenAI's public Responses API. Text generation sends `store: false` and `stream: true`, and checks for explicit response completion. Application tool calls use a non-streaming Responses request with local argument validation. Strict JSON Schema requests are validated locally and may be retried a bounded number of times. Schema-constrained streaming and tool-call streaming are unsupported.
 
 ## Handle an application tool call
 

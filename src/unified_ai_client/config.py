@@ -157,7 +157,7 @@ def _parse_profile(name: str, values: dict[str, object], config_directory: Path)
 
     if provider == "acp":
         command = values.get("command")
-        cwd_value = values.get("cwd", ".acp-workspace")
+        cwd_value = values.get("cwd", ".unified-ai-client-workspace")
         if not isinstance(command, list) or not command or not all(
             isinstance(part, str) and part.strip() for part in command
         ):
@@ -233,7 +233,9 @@ async def _create_client(
             json_schema_max_retries=profile.json_schema_max_retries,
         )
     if profile.provider == "acp":
-        cwd = profile.cwd or ((profile.config_directory or Path.cwd()) / ".acp-workspace")
+        cwd = profile.cwd or (
+            (profile.config_directory or Path.cwd()) / ".unified-ai-client-workspace"
+        )
         cwd.mkdir(parents=True, exist_ok=True)
         factory = factories.get("acp", AcpClient)
         return factory(

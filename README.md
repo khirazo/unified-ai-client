@@ -72,10 +72,6 @@ unified-ai-client list models --config unified-ai-client.toml --profile local
 
 Start from [`unified-ai-client.example.toml`](unified-ai-client.example.toml). Put API keys in the environment variable named by `api_key_env`, not in TOML.
 
-## Repository status
-
-The active product is the `unified_ai_client` library. The former `acpbox` HTTP gateway is deprecated and retained temporarily while reusable pieces are assessed and extracted. Its historical operator documentation remains under `docs/`; it does not describe the library API. The independent [`llm-via-acp`](https://github.com/khirazo/llm-via-acp) repository is the gateway product.
-
 ## Development
 
 ```bash

@@ -70,10 +70,10 @@ def test_public_profile_api_loads_one_profile_and_creates_default_acp_workspace(
     profile = load_profile(config, "agent")
     client = asyncio.run(create_client(profile))
 
-    assert profile.cwd == tmp_path / ".acp-workspace"
+    assert profile.cwd == tmp_path / ".unified-ai-client-workspace"
     assert profile.config_directory == tmp_path
-    assert (tmp_path / ".acp-workspace").is_dir()
-    assert client._cwd == tmp_path / ".acp-workspace"
+    assert (tmp_path / ".unified-ai-client-workspace").is_dir()
+    assert client._cwd == tmp_path / ".unified-ai-client-workspace"
     asyncio.run(client.aclose())
 
 

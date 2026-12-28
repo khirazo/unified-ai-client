@@ -4,14 +4,12 @@ __pycache__
 .venv
 .pytest_cache
 .mypy_cache
-config.yaml
 unified-ai-client.toml
 .env
 build/
 dist/
 .coverage
-/workspace/
-/.acp-workspace/
+/.unified-ai-client-workspace/
 .work/
 AGENTS.local.md
 .vscode/

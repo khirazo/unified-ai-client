@@ -1,1 +1,0 @@
-# ACP OpenAI API Gateway
