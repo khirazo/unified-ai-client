@@ -4,12 +4,22 @@ base_url = "http://localhost:1234/v1"
 model = "your-local-model"
 # Set this variable only when the endpoint requires a key.
 api_key_env = "LOCAL_LLM_API_KEY"
+# Optional common settings:
+# timeout_seconds = 120
+# json_schema_max_retries = 2
 
 [profiles.codex]
 provider = "acp"
 command = ["npx", "-y", "@agentclientprotocol/codex-acp@2.5.0"]
 model = "model-id-advertised-by-the-agent"
 cwd = ".unified-ai-client-workspace"
+# Optional ACP settings. Use values advertised by `list modes` and `list efforts`.
+# mode = "workspace-write" # Also observed: "read-only", "agent", "agent-full-access"
+# effort = "high" # Also observed: "low", "medium", "xhigh", "max"
+# router_model = "router-alias" # Only for agents without a selectable model list.
+# env = { EXAMPLE_SETTING = "value" } # Keep secrets in inherited environment variables.
+# timeout_seconds = 120
+# json_schema_max_retries = 2
 
 [profiles.claude]
 provider = "acp"
@@ -30,3 +40,7 @@ provider = "siwc"
 app_id = "com.example.validation-tool"
 app_name = "Validation Tool"
 model = "model-slug-from-account-catalog"
+# Optional SIWC settings:
+# effort = "high" # Candidates: "none", "minimal", "low", "medium", "high", "xhigh", "max"
+# timeout_seconds = 120
+# json_schema_max_retries = 2
