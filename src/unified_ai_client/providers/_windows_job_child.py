@@ -3,6 +3,7 @@
 import ctypes
 import msvcrt
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -32,12 +33,23 @@ def main() -> int:
 
     msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
     try:
-        child = subprocess.Popen(
-            sys.argv[2:],
-            stdin=sys.stdin.buffer,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr.buffer,
-        )
+        command = sys.argv[2:]
+        resolved_command = shutil.which(command[0])
+        if resolved_command and os.path.splitext(resolved_command)[1].casefold() in {".bat", ".cmd"}:
+            child = subprocess.Popen(
+                subprocess.list2cmdline([resolved_command, *command[1:]]),
+                shell=True,
+                stdin=sys.stdin.buffer,
+                stdout=subprocess.PIPE,
+                stderr=sys.stderr.buffer,
+            )
+        else:
+            child = subprocess.Popen(
+                command,
+                stdin=sys.stdin.buffer,
+                stdout=subprocess.PIPE,
+                stderr=sys.stderr.buffer,
+            )
     except OSError:
         return 1
     assert child.stdout is not None

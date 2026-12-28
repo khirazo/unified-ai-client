@@ -1,6 +1,7 @@
 """ACP provider behavior using a fake subprocess agent."""
 
 import json
+import os
 import sys
 from contextlib import aclosing
 from pathlib import Path
@@ -253,6 +254,29 @@ async def test_acp_discovery_lists_models_without_prompting(tmp_path: Path) -> N
     assert [(item.value, item.display_name) for item in models] == [("fake-agent", "Fake Agent")]
     trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows command launcher behavior")
+async def test_acp_discovery_launches_windows_cmd_launcher(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    launcher_directory = tmp_path / "fake tools"
+    launcher_directory.mkdir()
+    launcher = launcher_directory / "npx.cmd"
+    launcher.write_text(
+        f'@echo off\r\n"{sys.executable}" "{fake_agent}" %*\r\n',
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": os.pathsep.join((str(launcher_directory), os.environ.get("PATH", ""))),
+        "FAKE_ACP_TRACE": str(trace_path),
+    }
+
+    async with AcpClient(["npx", "-y", "fake-agent"], cwd=tmp_path, env=env) as client:
+        models = await client.list_models()
+
+    assert [(item.value, item.display_name) for item in models] == [("fake-agent", "Fake Agent")]
 
 
 @pytest.mark.asyncio
