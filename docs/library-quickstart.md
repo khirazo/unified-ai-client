@@ -43,6 +43,8 @@ async def use_profile() -> None:
 
 `load_profiles(path)` loads all named profiles. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.acp-workspace` next to the TOML file. Applications that manage configuration themselves can continue constructing provider adapters directly.
 
+ACP profiles may set `mode`, `effort`, `router_model`, and an `env` mapping. The adapter checks each selected value against the session options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
+
 Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are a static candidate list, so a model may reject a listed value. Discovery uses the same adapter credentials and cleans up ACP processes after listing.
 
 ## Generate a response

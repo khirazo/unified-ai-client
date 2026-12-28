@@ -9,6 +9,7 @@ import asyncio
 import pytest
 
 from unified_ai_client import (
+    ConfigurationError,
     GenerationRequest,
     GenerationCompleted,
     JsonSchemaFormat,
@@ -132,7 +133,7 @@ async def test_acp_stream_rejects_schema_requests_before_launch(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_acp_rejects_unimplemented_effort_before_launch(tmp_path: Path) -> None:
+async def test_acp_rejects_unavailable_effort_without_prompting(tmp_path: Path) -> None:
     trace_path = tmp_path / "acp-trace.jsonl"
     fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
     request = GenerationRequest(
@@ -146,10 +147,96 @@ async def test_acp_rejects_unimplemented_effort_before_launch(tmp_path: Path) ->
         cwd=tmp_path,
         env={"FAKE_ACP_TRACE": str(trace_path)},
     ) as client:
-        with pytest.raises(UnsupportedFeatureError, match="effort selection"):
+        with pytest.raises(UnsupportedFeatureError, match="effort options"):
             await client.generate(request)
 
-    assert not trace_path.exists()
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+async def test_acp_applies_profile_mode_model_and_request_effort_before_prompt(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    request = GenerationRequest(
+        model="model-b",
+        messages=(Message("user", "Say hello."),),
+        effort="high",
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+        mode="ask",
+    ) as client:
+        response = await client.generate(request)
+
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    methods = [item["method"] for item in trace]
+    assert methods == [
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+        "session/set_config_option",
+        "session/set_config_option",
+        "session/prompt",
+    ]
+    assert [item["params"].get("value") for item in trace[2:5]] == ["ask", "model-b", "high"]
+    assert response.text == "selected"
+
+
+@pytest.mark.asyncio
+async def test_acp_router_alias_rejects_advertised_model_selector_before_prompt(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    request = GenerationRequest(
+        model="router",
+        messages=(Message("user", "Say hello."),),
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+        router_model="router",
+    ) as client:
+        with pytest.raises(ConfigurationError, match="router_model conflicts"):
+            await client.generate(request)
+
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+async def test_acp_legacy_mode_selection_is_confirmed_before_other_options(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    request = GenerationRequest(
+        model="model-b",
+        messages=(Message("user", "Say hello."),),
+        effort="high",
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path), "FAKE_ACP_LEGACY_MODE": "1"},
+        mode="ask",
+    ) as client:
+        response = await client.generate(request)
+
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    methods = [item["method"] for item in trace]
+    assert methods == [
+        "initialize",
+        "session/new",
+        "session/set_mode",
+        "session/set_config_option",
+        "session/set_config_option",
+        "session/prompt",
+    ]
+    assert response.text == "selected"
 
 
 @pytest.mark.asyncio

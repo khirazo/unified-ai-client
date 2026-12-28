@@ -6,7 +6,7 @@ import math
 import os
 import re
 import tomllib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -20,14 +20,14 @@ from unified_ai_client.models import (
 )
 _PROVIDER_FIELDS = {
     "openai-compatible": {"base_url", "api_key_env"},
-    "acp": {"command", "cwd"},
+    "acp": {"command", "cwd", "mode", "effort", "router_model", "env"},
     "siwc": {"app_id", "app_name", "effort"},
 }
 _COMMON_FIELDS = {"provider", "model", "timeout_seconds", "json_schema_max_retries"}
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class BackendProfile:
     """Validated non-secret settings for one backend profile."""
 
@@ -41,9 +41,19 @@ class BackendProfile:
     app_id: str | None = None
     app_name: str | None = None
     effort: str | None = None
+    mode: str | None = None
+    router_model: str | None = None
+    env: Mapping[str, str] | None = None
     timeout_seconds: float = 120.0
     json_schema_max_retries: int = 2
     config_directory: Path | None = None
+
+    def __repr__(self) -> str:
+        env_keys = tuple(self.env) if self.env else ()
+        return (
+            f"BackendProfile(name={self.name!r}, provider={self.provider!r}, model={self.model!r}, "
+            f"cwd={self.cwd!r}, env_keys={env_keys!r})"
+        )
 
 
 class ProviderClient(Protocol):
@@ -143,10 +153,34 @@ def _parse_profile(name: str, values: dict[str, object], config_directory: Path)
             raise ConfigurationError(f"Profile {name!r} requires command as a non-empty string array.")
         if not isinstance(cwd_value, str) or not cwd_value.strip():
             raise ConfigurationError(f"Profile {name!r} cwd must be a non-empty path.")
+        mode = values.get("mode")
+        effort = values.get("effort")
+        router_model = values.get("router_model")
+        for field_name, field_value in (
+            ("mode", mode), ("effort", effort), ("router_model", router_model)
+        ):
+            if field_value is not None and (
+                not isinstance(field_value, str) or not field_value.strip()
+            ):
+                raise ConfigurationError(f"Profile {name!r} {field_name} must be non-empty text.")
+        env = values.get("env", {})
+        if not isinstance(env, dict) or not all(
+            isinstance(key, str) and _ENV_NAME.fullmatch(key) and isinstance(value, str)
+            for key, value in env.items()
+        ):
+            raise ConfigurationError(f"Profile {name!r} env must map environment names to text values.")
         cwd = Path(cwd_value).expanduser()
         if not cwd.is_absolute():
             cwd = config_directory / cwd
-        return BackendProfile(**common, command=tuple(command), cwd=cwd.resolve())
+        return BackendProfile(
+            **common,
+            command=tuple(command),
+            cwd=cwd.resolve(),
+            mode=mode,
+            effort=effort,
+            router_model=router_model,
+            env=dict(env),
+        )
 
     app_id = values.get("app_id")
     app_name = values.get("app_name")
@@ -194,6 +228,10 @@ async def _create_client(
         return factory(
             list(profile.command or ()),
             cwd=cwd,
+            env=profile.env,
+            mode=profile.mode,
+            effort=profile.effort,
+            router_model=profile.router_model,
             timeout_seconds=profile.timeout_seconds,
             json_schema_max_retries=profile.json_schema_max_retries,
         )

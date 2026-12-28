@@ -36,10 +36,23 @@ class _ClientCallbacks:
     def __init__(self) -> None:
         self.text_parts: list[str] = []
         self.text_queue: asyncio.Queue[str] | None = None
+        self.mode_updates: dict[str, str] = {}
+        self.config_updates: dict[str, list[object]] = {}
 
     async def session_update(self, session_id: str, update: object, **kwargs: object) -> None:
-        del session_id, kwargs
-        if getattr(update, "session_update", None) != "agent_message_chunk":
+        del kwargs
+        update_kind = getattr(update, "session_update", None)
+        if update_kind == "current_mode_update":
+            mode_id = getattr(update, "current_mode_id", None)
+            if isinstance(mode_id, str):
+                self.mode_updates[session_id] = mode_id
+            return
+        if update_kind == "config_option_update":
+            options = getattr(update, "config_options", None)
+            if isinstance(options, list):
+                self.config_updates[session_id] = options
+            return
+        if update_kind != "agent_message_chunk":
             return
         content = getattr(update, "content", None)
         text = getattr(content, "text", None)
@@ -87,6 +100,9 @@ class AcpClient:
         *,
         cwd: str | Path,
         env: Mapping[str, str] | None = None,
+        mode: str | None = None,
+        effort: str | None = None,
+        router_model: str | None = None,
         timeout_seconds: float = 300.0,
         json_schema_max_retries: int = 2,
     ) -> None:
@@ -105,10 +121,16 @@ class AcpClient:
             isinstance(key, str) and isinstance(value, str) for key, value in env.items()
         ):
             raise ConfigurationError("env must contain only string keys and values.")
+        for name, value in (("mode", mode), ("effort", effort), ("router_model", router_model)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ConfigurationError(f"{name} must be a non-empty string or None.")
 
         self._command = tuple(command)
         self._cwd = workspace
         self._env = dict(env or {})
+        self._mode = mode
+        self._effort = effort
+        self._router_model = router_model
         self._timeout_seconds = timeout_seconds
         self._json_schema_max_retries = json_schema_max_retries
         self._closed = False
@@ -150,10 +172,19 @@ class AcpClient:
                                 AcpOption(item.model_id, item.name)
                                 for item in session.models.available_models
                             )
+                        model_config = _config_options(session.config_options, "model")
+                        if model_config is not None:
+                            models = model_config
+                        if self._router_model is not None:
+                            if models is not None:
+                                raise UnsupportedFeatureError(
+                                    "router_model conflicts with an advertised ACP model selector."
+                                )
+                            models = (AcpOption(self._router_model, "Configured router model"),)
                         modes = None
                         if session.modes is not None:
                             modes = tuple(
-                                AcpOption(item.mode_id, item.name)
+                                AcpOption(item.id, item.name)
                                 for item in session.modes.available_modes
                             )
                         efforts = _config_options(session.config_options, "thought_level")
@@ -196,7 +227,6 @@ class AcpClient:
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a completed ACP response, hiding invalid structured-output attempts."""
         self._ensure_open()
-        self._ensure_effort_supported(request)
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 return await self._generate_request(request)
@@ -215,7 +245,6 @@ class AcpClient:
     ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
         """Yield ACP text updates and a completion event for unconstrained requests."""
         self._ensure_open()
-        self._ensure_effort_supported(request)
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained ACP requests are not supported in streaming mode."
@@ -241,7 +270,7 @@ class AcpClient:
                             cwd=str(self._cwd),
                             mcp_servers=[],
                         )
-                        await self._select_model(connection, session, request.model)
+                        await self._apply_session_options(connection, callbacks, session, request)
                         text_queue: asyncio.Queue[str] = asyncio.Queue()
                         callbacks.text_queue = text_queue
                         prompt_task = asyncio.create_task(
@@ -307,7 +336,7 @@ class AcpClient:
                     client_info={"name": "unified-ai-client", "version": "0.0.0"},
                 )
                 session = await connection.new_session(cwd=str(self._cwd), mcp_servers=[])
-                await self._select_model(connection, session, request.model)
+                await self._apply_session_options(connection, callbacks, session, request)
 
                 attempt_count = 0
 
@@ -372,6 +401,56 @@ class AcpClient:
             if job is not None:
                 job.close()
 
+    async def _apply_session_options(
+        self,
+        connection: acp.Agent,
+        callbacks: _ClientCallbacks,
+        session: acp.NewSessionResponse,
+        request: GenerationRequest,
+    ) -> None:
+        config_options = session.config_options
+        if self._mode is not None:
+            mode_selector = _find_config_selector(config_options, "mode")
+            if mode_selector is not None:
+                config_options = await _set_config_option(
+                    connection, session.session_id, config_options, "mode", self._mode
+                )
+            else:
+                state = session.modes
+                if state is None or self._mode not in {item.id for item in state.available_modes}:
+                    raise UnsupportedFeatureError("The requested ACP mode is unavailable.")
+                if self._mode != state.current_mode_id:
+                    await connection.set_session_mode(self._mode, session.session_id)
+                    await asyncio.sleep(0)
+                    if callbacks.mode_updates.get(session.session_id) != self._mode:
+                        raise ProviderError("The ACP agent did not confirm the requested mode.")
+                    config_options = callbacks.config_updates.get(session.session_id, config_options)
+
+        model_selector = _find_config_selector(config_options, "model")
+        model_state = session.models
+        has_model_selector = model_selector is not None or model_state is not None
+        if self._router_model is not None:
+            if has_model_selector:
+                raise ConfigurationError("router_model conflicts with an advertised model selector.")
+            if request.model != self._router_model:
+                raise UnsupportedFeatureError("The requested model does not match router_model.")
+        elif model_selector is not None:
+            config_options = await _set_config_option(
+                connection, session.session_id, config_options, "model", request.model
+            )
+        elif model_state is not None:
+            await self._select_model(connection, session, request.model)
+        else:
+            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
+
+        effort = request.effort if request.effort is not None else self._effort
+        if effort is not None:
+            if _find_config_selector(config_options, "thought_level") is None:
+                raise UnsupportedFeatureError("The ACP agent does not advertise effort options.")
+            await _set_config_option(
+                connection, session.session_id, config_options, "thought_level", effort
+            )
+
     @staticmethod
     async def _select_model(
         connection: acp.Agent,
@@ -380,9 +459,7 @@ class AcpClient:
     ) -> None:
         model_state = session.models
         if model_state is None:
-            raise UnsupportedFeatureError(
-                "The ACP agent does not advertise selectable models."
-            )
+            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
         current_model = model_state.current_model_id
         available_ids = {available_model.model_id for available_model in model_state.available_models}
         if model == current_model:
@@ -395,10 +472,6 @@ class AcpClient:
         if self._closed:
             raise ConfigurationError("The ACP client is closed.")
 
-    @staticmethod
-    def _ensure_effort_supported(request: GenerationRequest) -> None:
-        if request.effort is not None:
-            raise UnsupportedFeatureError("ACP effort selection is not available yet.")
 
 
 def _initial_prompt(request: GenerationRequest) -> str:
@@ -475,6 +548,42 @@ def _config_options(options: object, category: str) -> tuple[AcpOption, ...] | N
                     result.append(AcpOption(option_value, display_name))
         return tuple(result)
     return None
+
+
+def _find_config_selector(options: object, category: str) -> object | None:
+    if not isinstance(options, list):
+        return None
+    for item in options:
+        selector = getattr(item, "root", item)
+        if getattr(selector, "category", None) == category:
+            return selector
+    return None
+
+
+async def _set_config_option(
+    connection: acp.Agent,
+    session_id: str,
+    options: object,
+    category: str,
+    value: str,
+) -> list[object]:
+    selector = _find_config_selector(options, category)
+    available = _config_options(options, category)
+    if selector is None or available is None or value not in {item.value for item in available}:
+        raise UnsupportedFeatureError(f"The requested ACP {category} is unavailable.")
+    if getattr(selector, "current_value", None) == value:
+        return list(options) if isinstance(options, list) else []
+    config_id = getattr(selector, "id", None)
+    if not isinstance(config_id, str) or not config_id:
+        raise ProviderError("The ACP agent advertised an invalid configuration option.")
+    result = await connection.set_config_option(config_id, session_id, value)
+    updated_options = getattr(result, "config_options", None)
+    if not isinstance(updated_options, list):
+        raise ProviderError("The ACP agent did not return updated configuration options.")
+    selected = _find_config_selector(updated_options, category)
+    if getattr(selected, "current_value", None) != value:
+        raise ProviderError(f"The ACP agent did not confirm the requested {category}.")
+    return updated_options
 
 
 def _response_fields(

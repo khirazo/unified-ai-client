@@ -58,7 +58,7 @@ def test_checked_in_example_config_loads_all_provider_profiles() -> None:
 
     profiles = cli.load_profiles(example)
 
-    assert set(profiles) == {"local", "codex", "chatgpt"}
+    assert set(profiles) == {"local", "codex", "claude", "bob", "chatgpt"}
 
 
 def test_public_profile_api_loads_one_profile_and_creates_default_acp_workspace(tmp_path: Path) -> None:
@@ -91,6 +91,21 @@ def test_siwc_profile_accepts_effort_and_openai_profile_rejects_it(tmp_path: Pat
     )
     with pytest.raises(ConfigurationError, match="unsupported fields"):
         load_profile(invalid, "remote")
+
+
+def test_acp_profile_parses_selection_and_redacts_environment_values(tmp_path: Path) -> None:
+    config = _write_config(
+        tmp_path / "settings.toml",
+        '[profiles.agent]\nprovider="acp"\ncommand=["agent"]\nmodel="bob-auto"\n'
+        'mode="ask"\neffort="high"\nrouter_model="bob-auto"\n'
+        '[profiles.agent.env]\nAGENT_TOKEN="private-value"\n',
+    )
+
+    profile = load_profile(config, "agent")
+
+    assert (profile.mode, profile.effort, profile.router_model) == ("ask", "high", "bob-auto")
+    assert profile.env == {"AGENT_TOKEN": "private-value"}
+    assert "private-value" not in repr(profile)
 
 
 def test_list_options_prints_adapter_model_choices(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,6 +198,30 @@ def test_acp_profile_builds_client_with_config_relative_cwd(tmp_path: Path, monk
 
     assert captured["command"] == ["codex-acp"]
     assert captured["cwd"] == tmp_path / "agent-workspace"
+
+
+def test_acp_profile_passes_mode_effort_router_and_environment_to_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _write_config(
+        tmp_path / "config.toml",
+        '[profiles.test]\nprovider="acp"\ncommand=["agent"]\nmodel="router"\n'
+        'mode="ask"\neffort="high"\nrouter_model="router"\n'
+        '[profiles.test.env]\nLANG="en"\n',
+    )
+    captured: dict[str, Any] = {}
+
+    class FakeACP:
+        def __init__(self, command: list[str], **kwargs: object) -> None:
+            captured.update(command=command, **kwargs)
+
+    monkeypatch.setattr(cli, "AcpClient", FakeACP)
+    asyncio.run(cli.create_client(load_profile(config, "test")))
+
+    assert captured["mode"] == "ask"
+    assert captured["effort"] == "high"
+    assert captured["router_model"] == "router"
+    assert captured["env"] == {"LANG": "en"}
 
 
 def test_siwc_profile_logs_in_only_when_no_account_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

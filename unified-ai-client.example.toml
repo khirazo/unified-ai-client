@@ -8,8 +8,22 @@ api_key_env = "LOCAL_LLM_API_KEY"
 [profiles.codex]
 provider = "acp"
 command = ["codex-acp"]
+model = "model-id-advertised-by-the-agent"
+cwd = ".acp-workspace"
+
+[profiles.claude]
+provider = "acp"
+command = ["claude-code-acp"]
 cwd = ".acp-workspace"
 model = "model-id-advertised-by-the-agent"
+
+[profiles.bob]
+provider = "acp"
+command = ["bob", "acp"]
+cwd = ".acp-workspace"
+mode = "ask"
+router_model = "bob-auto"
+model = "bob-auto"
 
 [profiles.chatgpt]
 provider = "siwc"
