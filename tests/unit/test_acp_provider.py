@@ -22,7 +22,7 @@ from unified_ai_client import (
     TextDelta,
     UnsupportedFeatureError,
 )
-from unified_ai_client.providers.acp import AcpClient
+from unified_ai_client.providers.acp import AcpClient, AcpPermissionPolicy, _ClientCallbacks
 
 
 @pytest.mark.asyncio
@@ -153,6 +153,27 @@ async def test_acp_rejects_unavailable_effort_without_prompting(tmp_path: Path) 
 
     trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+async def test_acp_rejects_openai_request_controls_before_launch(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(
+        model="fake-agent",
+        messages=(Message("user", "Say hello."),),
+        temperature=0.5,
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+    ) as client:
+        with pytest.raises(UnsupportedFeatureError, match="request controls"):
+            await client.generate(request)
+
+    assert not trace_path.exists()
 
 
 @pytest.mark.asyncio
@@ -462,3 +483,154 @@ async def test_acp_stream_rejects_tool_requests_before_launch(tmp_path: Path) ->
                 pass
 
     assert not trace_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_acp_worker_reuses_connection_and_opens_fresh_session_per_generation(
+    tmp_path: Path,
+) -> None:
+    trace_path = tmp_path / "acp-worker-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Independent."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+    ) as client:
+        async with client.open_worker() as worker:
+            first, second = await asyncio.gather(worker.generate(request), worker.generate(request))
+
+    assert (first.text, second.text) == ("invalid json", '{"label":"ready"}')
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert sum(item.get("method") == "initialize" for item in trace) == 1
+    sessions = [item for item in trace if item.get("method") == "session/new"]
+    prompts = [item for item in trace if item.get("method") == "session/prompt"]
+    assert len(sessions) == len(prompts) == 2
+    assert len({item["params"]["sessionId"] for item in prompts}) == 2
+
+
+@pytest.mark.asyncio
+async def test_acp_client_close_closes_unclosed_worker(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-worker-trace.jsonl"
+    exit_marker = tmp_path / "agent-exited.txt"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_EXIT_BULK": "1",
+            "FAKE_ACP_EXIT_MARKER": str(exit_marker),
+        },
+    ) as client:
+        worker = client.open_worker()
+        await worker.__aenter__()
+
+    assert exit_marker.read_text(encoding="utf-8") == "finished"
+
+
+@pytest.mark.asyncio
+async def test_acp_permission_policy_selects_only_advertised_allow_once_option() -> None:
+    allow_once = type("Option", (), {"kind": "allow_once", "option_id": "once"})()
+    allow_always = type("Option", (), {"kind": "allow_always", "option_id": "always"})()
+
+    denied = await _ClientCallbacks(AcpPermissionPolicy.DENY).request_permission(
+        [allow_once], "session", object()
+    )
+    allowed = await _ClientCallbacks(AcpPermissionPolicy.ALLOW_ONCE).request_permission(
+        [allow_always, allow_once], "session", object()
+    )
+    cancelled = await _ClientCallbacks(AcpPermissionPolicy.ALLOW_ONCE).request_permission(
+        [allow_always], "session", object()
+    )
+
+    assert denied.outcome.outcome == "cancelled"
+    assert allowed.outcome.outcome == "selected"
+    assert allowed.outcome.option_id == "once"
+    assert cancelled.outcome.outcome == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "option_kind", "expected_outcome"),
+    [
+        (AcpPermissionPolicy.DENY, "allow_once", "cancelled"),
+        (AcpPermissionPolicy.ALLOW_ONCE, "allow_once", "selected"),
+        (AcpPermissionPolicy.ALLOW_ONCE, "allow_always", "cancelled"),
+    ],
+)
+async def test_acp_client_applies_permission_policy_to_agent_request(
+    tmp_path: Path,
+    policy: AcpPermissionPolicy,
+    option_kind: str,
+    expected_outcome: str,
+) -> None:
+    trace_path = tmp_path / "acp-permission-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_permission_agent.py"
+    request = GenerationRequest(
+        model="fake-agent", messages=(Message("user", "Check permission."),)
+    )
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_PERMISSION_KIND": option_kind,
+        },
+        permission_policy=policy,
+    ) as client:
+        response = await client.generate(request)
+
+    assert response.text == "permission handled"
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    permission_response = next(item for item in trace if item.get("id") == 100)
+    assert permission_response["result"]["outcome"]["outcome"] == expected_outcome
+    if expected_outcome == "selected":
+        assert permission_response["result"]["outcome"]["optionId"] == "permission-once"
+
+
+@pytest.mark.asyncio
+async def test_acp_worker_serializes_stream_turns_on_one_connection(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-worker-stream-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Stream."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path), "FAKE_ACP_STREAM": "1"},
+    ) as client:
+        async with client.open_worker() as worker:
+            first = [event async for event in worker.stream(request)]
+            second = [event async for event in worker.stream(request)]
+
+    assert first == second == [TextDelta("hello"), TextDelta(" world"), GenerationCompleted("end_turn")]
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert sum(item.get("method") == "initialize" for item in trace) == 1
+    assert sum(item.get("method") == "session/new" for item in trace) == 2
+
+
+@pytest.mark.asyncio
+async def test_closing_interrupted_worker_stream_closes_worker(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-worker-stream-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Stream."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_STREAM": "1",
+            "FAKE_ACP_STREAM_DELAY": "1",
+        },
+    ) as client:
+        async with client.open_worker() as worker:
+            stream = worker.stream(request)
+            async with aclosing(stream):
+                assert await anext(stream) == TextDelta("hello")
+            with pytest.raises(ConfigurationError, match="closed or unusable"):
+                await worker.generate(request)

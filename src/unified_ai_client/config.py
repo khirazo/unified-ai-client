@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from unified_ai_client.providers.siwc import SIWCModel
 _PROVIDER_FIELDS = {
     "openai-compatible": {"base_url", "api_key_env"},
-    "acp": {"command", "cwd", "mode", "effort", "router_model", "env"},
+    "acp": {"command", "cwd", "mode", "effort", "router_model", "permission_policy", "env"},
     "siwc": {"app_id", "app_name", "effort"},
 }
 _COMMON_FIELDS = {"provider", "model", "timeout_seconds", "json_schema_max_retries"}
@@ -52,6 +52,7 @@ class BackendProfile:
     timeout_seconds: float = 120.0
     json_schema_max_retries: int = 2
     config_directory: Path | None = None
+    permission_policy: str = "deny"
 
     def __repr__(self) -> str:
         env_keys = tuple(self.env) if self.env else ()
@@ -167,6 +168,11 @@ def _parse_profile(name: str, values: dict[str, object], config_directory: Path)
         mode = values.get("mode")
         effort = values.get("effort")
         router_model = values.get("router_model")
+        permission_policy = values.get("permission_policy", "deny")
+        if not isinstance(permission_policy, str) or permission_policy not in {"deny", "allow_once"}:
+            raise ConfigurationError(
+                f"Profile {name!r} permission_policy must be 'deny' or 'allow_once'."
+            )
         for field_name, field_value in (
             ("mode", mode), ("effort", effort), ("router_model", router_model)
         ):
@@ -190,6 +196,7 @@ def _parse_profile(name: str, values: dict[str, object], config_directory: Path)
             mode=mode,
             effort=effort,
             router_model=router_model,
+            permission_policy=permission_policy,
             env=dict(env),
         )
 
@@ -214,7 +221,7 @@ async def _create_client(
     profile: BackendProfile,
     factories: dict[str, Callable[..., object]],
 ) -> ProviderClient:
-    from unified_ai_client.providers.acp import AcpClient
+    from unified_ai_client.providers.acp import AcpClient, AcpPermissionPolicy
     from unified_ai_client.providers.openai_compatible import OpenAICompatibleClient
     from unified_ai_client.providers.siwc import SIWCResponsesClient
     from unified_ai_client.providers.siwc_auth import SIWCAuthenticator
@@ -233,6 +240,12 @@ async def _create_client(
             json_schema_max_retries=profile.json_schema_max_retries,
         )
     if profile.provider == "acp":
+        try:
+            permission_policy = AcpPermissionPolicy(profile.permission_policy)
+        except ValueError as error:
+            raise ConfigurationError(
+                "ACP permission_policy must be 'deny' or 'allow_once'."
+            ) from error
         cwd = profile.cwd or (
             (profile.config_directory or Path.cwd()) / ".unified-ai-client-workspace"
         )
@@ -245,6 +258,7 @@ async def _create_client(
             mode=profile.mode,
             effort=profile.effort,
             router_model=profile.router_model,
+            permission_policy=permission_policy,
             timeout_seconds=profile.timeout_seconds,
             json_schema_max_retries=profile.json_schema_max_retries,
         )

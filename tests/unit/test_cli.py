@@ -206,7 +206,7 @@ def test_acp_profile_passes_mode_effort_router_and_environment_to_client(
     config = _write_config(
         tmp_path / "config.toml",
         '[profiles.test]\nprovider="acp"\ncommand=["agent"]\nmodel="router"\n'
-        'mode="ask"\neffort="high"\nrouter_model="router"\n'
+        'mode="ask"\neffort="high"\nrouter_model="router"\npermission_policy="allow_once"\n'
         '[profiles.test.env]\nLANG="en"\n',
     )
     captured: dict[str, Any] = {}
@@ -221,7 +221,20 @@ def test_acp_profile_passes_mode_effort_router_and_environment_to_client(
     assert captured["mode"] == "ask"
     assert captured["effort"] == "high"
     assert captured["router_model"] == "router"
+    assert captured["permission_policy"].value == "allow_once"
     assert captured["env"] == {"LANG": "en"}
+
+
+@pytest.mark.parametrize("policy", ['"always"', 'true', '[]'])
+def test_acp_profile_rejects_unknown_permission_policy(tmp_path: Path, policy: str) -> None:
+    config = _write_config(
+        tmp_path / "config.toml",
+        '[profiles.test]\nprovider="acp"\ncommand=["agent"]\nmodel="m"\n'
+        f"permission_policy={policy}\n",
+    )
+
+    with pytest.raises(ConfigurationError, match="permission_policy"):
+        load_profile(config, "test")
 
 
 def test_siwc_profile_logs_in_only_when_no_account_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

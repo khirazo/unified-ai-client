@@ -1,6 +1,8 @@
 """OpenAI-compatible provider contracts using an in-memory HTTP transport."""
 
+import asyncio
 import json
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -11,6 +13,9 @@ from unified_ai_client import (
     Message,
     ProviderError,
     StructuredOutputValidationError,
+    TextCompletionRequest,
+    TextDelta,
+    GenerationCompleted,
     ToolCall,
     ToolDefinition,
     UnsupportedFeatureError,
@@ -440,3 +445,125 @@ async def test_openai_adapter_rejects_unknown_or_malformed_native_tool_calls(
     async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
         with pytest.raises(ProviderError, match="tool"):
             await client.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_sends_typed_request_controls() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]},
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Say ok."),),
+        temperature=0.2,
+        max_tokens=20,
+        stop=["END", "DONE"],
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        response = await client.generate(request)
+
+    assert response.text == "ok"
+    assert captured["temperature"] == 0.2
+    assert captured["max_tokens"] == 20
+    assert captured["stop"] == ["END", "DONE"]
+    assert request.stop == ("END", "DONE")
+
+
+@pytest.mark.asyncio
+async def test_text_completion_posts_raw_prompt_and_parses_text_choice() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/completions"
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"text": "translated", "finish_reason": "stop"}]},
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    request = TextCompletionRequest(
+        "plamo-model", "RAW PROMPT", temperature=0.3, max_tokens=99, stop=("###",)
+    )
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        response = await client.complete_text(request)
+
+    assert response.text == "translated"
+    assert captured == {
+        "model": "plamo-model",
+        "prompt": "RAW PROMPT",
+        "stream": False,
+        "temperature": 0.3,
+        "max_tokens": 99,
+        "stop": ["###"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_text_completion_stream_yields_text_and_completion() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            text=(
+                'data: {"choices":[{"text":"first","finish_reason":null}]}\n\n'
+                'data: {"choices":[{"text":" second","finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
+            ),
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        events = [
+            event
+            async for event in client.stream_text(TextCompletionRequest("model", "prompt"))
+        ]
+
+    assert events == [TextDelta("first"), TextDelta(" second"), GenerationCompleted("stop")]
+    assert captured["prompt"] == "prompt"
+    assert captured["stream"] is True
+
+
+@pytest.mark.asyncio
+async def test_text_completion_rejects_malformed_response_shape() -> None:
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"choices": [{}]}))
+    )
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        with pytest.raises(ProviderError, match="invalid text completion"):
+            await client.complete_text(TextCompletionRequest("model", "prompt"))
+
+
+@pytest.mark.asyncio
+async def test_closing_text_completion_stream_closes_http_response() -> None:
+    class BlockingStream(httpx.AsyncByteStream):
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"text":"partial","finish_reason":null}]}\n\n'
+            await asyncio.Event().wait()
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    stream = BlockingStream()
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, stream=stream))
+    )
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        events = client.stream_text(TextCompletionRequest("model", "prompt"))
+        async with aclosing(events):
+            assert await anext(events) == TextDelta("partial")
+
+    assert stream.closed

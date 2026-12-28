@@ -1,6 +1,6 @@
 # Library quickstart
 
-The `unified_ai_client` package provides asynchronous adapters for OpenAI-compatible Chat Completions APIs, ACP agents, and Sign in with ChatGPT (SIWC).
+The `unified_ai_client` package provides asynchronous adapters for OpenAI-compatible Chat Completions and Text Completions APIs, ACP agents, and Sign in with ChatGPT (SIWC).
 
 Applications can either manage their own settings and pass selected values to provider constructors, or reuse the library's optional TOML profile loader and client factory. The profile API is available from `unified_ai_client`; it does not require importing or launching the CLI.
 
@@ -63,7 +63,7 @@ async with client:
     )
 ```
 
-ACP profiles may set `mode`, `effort`, `router_model`, and an `env` mapping. The adapter checks each selected value against the session options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
+ACP profiles may set `mode`, `effort`, `router_model`, `permission_policy`, and an `env` mapping. `permission_policy` accepts `"deny"` (the default) or `"allow_once"`. The adapter checks each selected session value against the agent's options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
 
 Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from a temporary initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value` and `display_name`. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Discovery uses the same adapter credentials and closes temporary ACP processes after listing.
 
@@ -87,6 +87,24 @@ async with SIWCResponsesClient(auth) as client:
 ```
 
 An empty/`None` ACP option set means the agent did not advertise that selector. `list_models()`, `list_modes()`, or `list_efforts()` raises `UnsupportedFeatureError` when that category is absent. A client created by `create_client(profile)` exposes the same `list_models()`, `list_efforts()`, and `list_modes()` methods through the `ProviderClient` protocol. The item types remain provider-specific as shown above; use the profile's `provider` value or `isinstance()` checks when the application needs fields such as `model_id` or `display_name`.
+
+`create_client(profile)` is typed as the common `ProviderClient` surface. Narrow to a concrete adapter before using provider-specific methods such as `open_worker()` or `complete_text()`:
+
+```python
+from unified_ai_client import GenerationRequest, Message, TextCompletionRequest
+from unified_ai_client.providers import AcpClient, OpenAICompatibleClient
+
+adapter = await create_client(profile)
+if isinstance(adapter, AcpClient):
+    request = GenerationRequest(profile.model, (Message("user", "Say hello."),))
+    async with adapter:
+        async with adapter.open_worker() as worker:
+            response = await worker.generate(request)
+elif isinstance(adapter, OpenAICompatibleClient):
+    text_request = TextCompletionRequest(profile.model, "Write a short greeting:")
+    async with adapter:
+        response = await adapter.complete_text(text_request)
+```
 
 ## Generate a response
 
@@ -115,6 +133,31 @@ asyncio.run(main())
 
 Use an API key only when the endpoint requires one. The adapter does not log the key or include provider response bodies in its errors.
 
+Chat Completions requests may set typed `temperature`, `max_tokens`, and `stop` controls. Values are forwarded only by the OpenAI-compatible adapter; ACP and SIWC reject these controls explicitly. Endpoint-specific limits remain the endpoint's responsibility.
+
+## Use the OpenAI-compatible Text Completions API
+
+Text Completions accepts one raw prompt and uses `/completions`. It does not build or transform an application-specific prompt.
+
+```python
+from unified_ai_client import TextCompletionRequest
+from unified_ai_client.providers import OpenAICompatibleClient
+
+async with OpenAICompatibleClient("http://localhost:1234/v1") as client:
+    response = await client.complete_text(
+        TextCompletionRequest(
+            model="your-model",
+            prompt="Write a short greeting:",
+            temperature=0.2,
+            max_tokens=64,
+            stop=("\n",),
+        )
+    )
+    print(response.text)
+```
+
+Use `client.stream_text(request)` for streamed raw-prompt completions. It yields the same `TextDelta` and `GenerationCompleted` events as Chat Completions. Prompt construction, language mapping, and model-specific stop-token selection or output filtering belong to the application.
+
 ## Stream text
 
 ```python
@@ -138,7 +181,7 @@ Close the stream by leaving the `async for` loop; the adapter releases its HTTP 
 
 ```python
 from unified_ai_client import GenerationRequest, Message
-from unified_ai_client.providers import AcpClient
+from unified_ai_client.providers import AcpClient, AcpPermissionPolicy
 
 request = GenerationRequest(
     model="model-id-advertised-by-the-agent",
@@ -148,11 +191,27 @@ request = GenerationRequest(
 async with AcpClient(
     ["agent-command", "acp"],
     cwd=".",
+    permission_policy=AcpPermissionPolicy.ALLOW_ONCE,
 ) as client:
     response = await client.generate(request)
 ```
 
-The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are cancelled by default. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and tool-enabled streaming are not supported.
+The requested model must be advertised by the ACP agent. The adapter starts one agent process and one session per `generate()` or `stream()` call; bounded JSON Schema repairs use additional prompt turns in that same session. On Windows, a Job Object terminates the agent and its descendants when the request ends. Agent permission requests are denied by default. Pass `permission_policy=AcpPermissionPolicy.ALLOW_ONCE` to select an agent-advertised `allow_once` option; if none is available, the request is cancelled. This policy applies to ACP agent permissions, not application tool calls. ACP streaming is available for unconstrained text requests; JSON Schema-constrained streaming and tool-enabled streaming are not supported.
+
+Applications that manage their own worker pool can reuse one ACP process and connection while keeping each operation isolated in a new ACP session:
+
+```python
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    async with client.open_worker() as worker:
+        first = await worker.generate(
+            GenerationRequest("model-id", (Message("user", "First request."),))
+        )
+        second = await worker.generate(
+            GenerationRequest("model-id", (Message("user", "Independent request."),))
+        )
+```
+
+Each worker serializes operations. The application owns worker instances and any pool or lease policy. A timeout, cancellation, or ACP transport failure closes the worker because its connection may no longer be safe to reuse. Closing the parent `AcpClient` also closes every worker it created. Each worker operation still creates a fresh session; it does not preserve ACP conversation state.
 
 ## Sign in with ChatGPT
 

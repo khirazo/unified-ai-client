@@ -17,6 +17,7 @@ from unified_ai_client.models import (
     Message,
     ToolCall,
     ToolDefinition,
+    TextCompletionRequest,
     TextDelta,
 )
 
@@ -34,6 +35,7 @@ __all__ = [
     "StructuredOutputValidationError",
     "ToolCall",
     "ToolDefinition",
+    "TextCompletionRequest",
     "TextDelta",
     "UnsupportedFeatureError",
 ]

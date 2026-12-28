@@ -7,6 +7,7 @@ import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 import acp
@@ -31,9 +32,10 @@ from unified_ai_client.tool_calls import parse_application_tool_call
 
 
 class _ClientCallbacks:
-    """Collect ACP text updates and reject permission requests by default."""
+    """Collect ACP text updates and apply the configured permission policy."""
 
-    def __init__(self) -> None:
+    def __init__(self, permission_policy: "AcpPermissionPolicy") -> None:
+        self.permission_policy = permission_policy
         self.text_parts: list[str] = []
         self.text_queue: asyncio.Queue[str] | None = None
         self.mode_updates: dict[str, str] = {}
@@ -68,10 +70,27 @@ class _ClientCallbacks:
         tool_call: object,
         **kwargs: object,
     ) -> acp.RequestPermissionResponse:
-        del options, session_id, tool_call, kwargs
+        del session_id, tool_call, kwargs
+        if self.permission_policy is AcpPermissionPolicy.ALLOW_ONCE:
+            for option in options:
+                if (
+                    getattr(option, "kind", None) == "allow_once"
+                    and isinstance(getattr(option, "option_id", None), str)
+                    and option.option_id
+                ):
+                    return acp.RequestPermissionResponse.model_validate(
+                        {"outcome": {"outcome": "selected", "optionId": option.option_id}}
+                    )
         return acp.RequestPermissionResponse.model_validate(
             {"outcome": {"outcome": "cancelled"}}
         )
+
+
+class AcpPermissionPolicy(str, Enum):
+    """Permission response policy for ACP agent-native requests."""
+
+    DENY = "deny"
+    ALLOW_ONCE = "allow_once"
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +122,7 @@ class AcpClient:
         mode: str | None = None,
         effort: str | None = None,
         router_model: str | None = None,
+        permission_policy: AcpPermissionPolicy = AcpPermissionPolicy.DENY,
         timeout_seconds: float = 300.0,
         json_schema_max_retries: int = 2,
     ) -> None:
@@ -124,6 +144,8 @@ class AcpClient:
         for name, value in (("mode", mode), ("effort", effort), ("router_model", router_model)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ConfigurationError(f"{name} must be a non-empty string or None.")
+        if not isinstance(permission_policy, AcpPermissionPolicy):
+            raise ConfigurationError("permission_policy must be an AcpPermissionPolicy value.")
 
         self._command = tuple(command)
         self._cwd = workspace
@@ -131,9 +153,11 @@ class AcpClient:
         self._mode = mode
         self._effort = effort
         self._router_model = router_model
+        self._permission_policy = permission_policy
         self._timeout_seconds = timeout_seconds
         self._json_schema_max_retries = json_schema_max_retries
         self._closed = False
+        self._workers: set["AcpWorker"] = set()
 
     def __repr__(self) -> str:
         return f"AcpClient(command={self._command[0]!r}, cwd={str(self._cwd)!r})"
@@ -146,8 +170,12 @@ class AcpClient:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Mark the adapter closed; subprocesses are scoped to individual requests."""
+        """Close this adapter and all reusable workers created by it."""
+        if self._closed:
+            return
         self._closed = True
+        for worker in tuple(self._workers):
+            await worker.aclose()
 
     async def discover(self) -> AcpDiscovery:
         """Start a temporary ACP session and return only safe selectable options."""
@@ -155,7 +183,9 @@ class AcpClient:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
-                    connection = acp.connect_to_agent(_ClientCallbacks(), writer, reader)
+                    connection = acp.connect_to_agent(
+                        _ClientCallbacks(self._permission_policy), writer, reader
+                    )
                     try:
                         await connection.initialize(
                             protocol_version=1,
@@ -224,9 +254,17 @@ class AcpClient:
             raise UnsupportedFeatureError("The ACP agent does not advertise effort options.")
         return options
 
+    def open_worker(self) -> "AcpWorker":
+        """Create an optional worker that reuses one process and connection."""
+        self._ensure_open()
+        worker = AcpWorker(self)
+        self._workers.add(worker)
+        return worker
+
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Return a completed ACP response, hiding invalid structured-output attempts."""
         self._ensure_open()
+        self._ensure_request_supported(request)
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 return await self._generate_request(request)
@@ -245,6 +283,7 @@ class AcpClient:
     ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
         """Yield ACP text updates and a completion event for unconstrained requests."""
         self._ensure_open()
+        self._ensure_request_supported(request)
         if request.json_schema is not None:
             raise UnsupportedFeatureError(
                 "JSON Schema-constrained ACP requests are not supported in streaming mode."
@@ -256,7 +295,7 @@ class AcpClient:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
-                    callbacks = _ClientCallbacks()
+                    callbacks = _ClientCallbacks(self._permission_policy)
                     connection = acp.connect_to_agent(callbacks, writer, reader)
                     prompt_task: asyncio.Task[acp.PromptResponse] | None = None
                     queue_task: asyncio.Task[str] | None = None
@@ -327,7 +366,7 @@ class AcpClient:
 
     async def _generate_request(self, request: GenerationRequest) -> GenerationResponse:
         async with self._agent_transport() as (reader, writer):
-            callbacks = _ClientCallbacks()
+            callbacks = _ClientCallbacks(self._permission_policy)
             connection = acp.connect_to_agent(callbacks, writer, reader)
             try:
                 await connection.initialize(
@@ -480,6 +519,257 @@ class AcpClient:
     def _ensure_open(self) -> None:
         if self._closed:
             raise ConfigurationError("The ACP client is closed.")
+
+    @staticmethod
+    def _ensure_request_supported(request: GenerationRequest) -> None:
+        if request.temperature is not None or request.max_tokens is not None or request.stop is not None:
+            raise UnsupportedFeatureError(
+                "The ACP adapter does not support OpenAI-compatible request controls."
+            )
+
+
+class AcpWorker:
+    """Reuse an ACP process and connection while isolating every operation in a new session."""
+
+    def __init__(self, client: AcpClient) -> None:
+        self._client = client
+        self._transport: object | None = None
+        self._connection: acp.Agent | None = None
+        self._callbacks: _ClientCallbacks | None = None
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._unusable = False
+
+    async def __aenter__(self) -> "AcpWorker":
+        async with self._lock:
+            return await self._start()
+
+    async def _start(self) -> "AcpWorker":
+        self._client._ensure_open()
+        if self._closed or self._unusable:
+            raise ConfigurationError("The ACP worker is closed or unusable.")
+        if self._connection is not None:
+            raise ConfigurationError("The ACP worker is already started.")
+        transport = self._client._agent_transport()
+        try:
+            reader, writer = await transport.__aenter__()
+            self._transport = transport
+            callbacks = _ClientCallbacks(self._client._permission_policy)
+            connection = acp.connect_to_agent(callbacks, writer, reader)
+            await connection.initialize(
+                protocol_version=1,
+                client_capabilities={},
+                client_info={"name": "unified-ai-client", "version": "0.0.0"},
+            )
+            self._callbacks = callbacks
+            self._connection = connection
+            return self
+        except acp.RequestError as error:
+            self._closed = True
+            self._client._workers.discard(self)
+            await self._close_transport()
+            if error.code == acp.RequestError.auth_required().code:
+                raise AuthenticationError("The ACP agent requires authentication.") from error
+            raise ProviderError("The ACP agent rejected worker initialization.") from error
+        except (OSError, RuntimeError) as error:
+            self._closed = True
+            self._client._workers.discard(self)
+            await self._close_transport()
+            raise ProviderError("Could not initialize the ACP worker.") from error
+        except BaseException:
+            self._closed = True
+            self._client._workers.discard(self)
+            await self._close_transport()
+            raise
+
+    async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the persistent connection and agent process owned by this worker."""
+        async with self._lock:
+            await self._close_resources()
+
+    async def _close_resources(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._client._workers.discard(self)
+        connection, self._connection = self._connection, None
+        try:
+            if connection is not None:
+                await connection.close()
+        finally:
+            await self._close_transport()
+
+    async def generate(self, request: GenerationRequest) -> GenerationResponse:
+        """Run one isolated generation session on the persistent ACP connection."""
+        self._ensure_open()
+        self._client._ensure_request_supported(request)
+        async with self._lock:
+            try:
+                async with asyncio.timeout(self._client._timeout_seconds):
+                    return await self._generate_session(request)
+            except TimeoutError as error:
+                await self._mark_unusable()
+                raise ProviderError("The ACP worker request timed out and the worker was closed.") from error
+            except acp.RequestError as error:
+                await self._mark_unusable()
+                if error.code == acp.RequestError.auth_required().code:
+                    raise AuthenticationError("The ACP agent requires authentication.") from error
+                raise ProviderError("The ACP agent rejected the worker request.") from error
+            except (OSError, RuntimeError) as error:
+                await self._mark_unusable()
+                raise ProviderError("Could not communicate with the ACP worker.") from error
+            except ProviderError:
+                await self._mark_unusable()
+                raise
+            except asyncio.CancelledError:
+                await self._mark_unusable()
+                raise
+
+    async def stream(
+        self, request: GenerationRequest
+    ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
+        """Stream one isolated operation; an interrupted turn closes the worker."""
+        self._ensure_open()
+        self._client._ensure_request_supported(request)
+        if request.json_schema is not None:
+            raise UnsupportedFeatureError(
+                "JSON Schema-constrained ACP requests are not supported in streaming mode."
+            )
+        if request.tools or any(
+            message.role == "tool" or message.tool_calls for message in request.messages
+        ):
+            raise UnsupportedFeatureError("ACP application tool calls are not supported in streaming mode.")
+        async with self._lock:
+            connection = self._require_connection()
+            callbacks = self._require_callbacks()
+            prompt_task: asyncio.Task[acp.PromptResponse] | None = None
+            queue_task: asyncio.Task[str] | None = None
+            completed = False
+            try:
+                async with asyncio.timeout(self._client._timeout_seconds):
+                    session = await connection.new_session(
+                        cwd=str(self._client._cwd),
+                        mcp_servers=[],
+                    )
+                    await self._client._apply_session_options(connection, callbacks, session, request)
+                    text_queue: asyncio.Queue[str] = asyncio.Queue()
+                    callbacks.text_parts.clear()
+                    callbacks.text_queue = text_queue
+                    prompt_task = asyncio.create_task(
+                        connection.prompt(
+                            [acp.text_block(_initial_prompt(request))],
+                            session_id=session.session_id,
+                        )
+                    )
+                    queue_task = asyncio.create_task(text_queue.get())
+                    while True:
+                        done, _pending = await asyncio.wait(
+                            {prompt_task, queue_task}, return_when=asyncio.FIRST_COMPLETED
+                        )
+                        if queue_task in done:
+                            text = queue_task.result()
+                            if text:
+                                yield TextDelta(text)
+                            queue_task = asyncio.create_task(text_queue.get())
+                        if prompt_task in done:
+                            await asyncio.sleep(0)
+                            while not text_queue.empty():
+                                text = text_queue.get_nowait()
+                                if text:
+                                    yield TextDelta(text)
+                            result = await prompt_task
+                            reason = getattr(result.stop_reason, "value", result.stop_reason)
+                            yield GenerationCompleted(str(reason))
+                            completed = True
+                            break
+            except TimeoutError as error:
+                await self._mark_unusable()
+                raise ProviderError("The ACP worker stream timed out and the worker was closed.") from error
+            except acp.RequestError as error:
+                await self._mark_unusable()
+                if error.code == acp.RequestError.auth_required().code:
+                    raise AuthenticationError("The ACP agent requires authentication.") from error
+                raise ProviderError("The ACP agent rejected the worker stream request.") from error
+            except (OSError, RuntimeError) as error:
+                await self._mark_unusable()
+                raise ProviderError("Could not communicate with the ACP worker.") from error
+            except ProviderError:
+                await self._mark_unusable()
+                raise
+            except asyncio.CancelledError:
+                await self._mark_unusable()
+                raise
+            finally:
+                callbacks.text_queue = None
+                if queue_task is not None and not queue_task.done():
+                    queue_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await queue_task
+                if prompt_task is not None and not prompt_task.done():
+                    prompt_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await prompt_task
+                    if not completed:
+                        await self._mark_unusable()
+
+    async def _generate_session(self, request: GenerationRequest) -> GenerationResponse:
+        connection = self._require_connection()
+        callbacks = self._require_callbacks()
+        session = await connection.new_session(cwd=str(self._client._cwd), mcp_servers=[])
+        await self._client._apply_session_options(connection, callbacks, session, request)
+        attempt_count = 0
+
+        async def generate_attempt(attempt_request: GenerationRequest) -> GenerationResponse:
+            nonlocal attempt_count
+            prompt_text = (
+                _initial_prompt(attempt_request)
+                if attempt_count == 0
+                else attempt_request.messages[-1].content
+            )
+            attempt_count += 1
+            callbacks.text_parts.clear()
+            result = await connection.prompt(
+                [acp.text_block(prompt_text)], session_id=session.session_id
+            )
+            await asyncio.sleep(0)
+            reason = getattr(result.stop_reason, "value", result.stop_reason)
+            return GenerationResponse(
+                **_response_fields(attempt_request, "".join(callbacks.text_parts), str(reason))
+            )
+
+        return await generate_with_json_schema_repair(
+            request,
+            generate_attempt,
+            max_retries=self._client._json_schema_max_retries,
+        )
+
+    async def _mark_unusable(self) -> None:
+        self._unusable = True
+        await self._close_resources()
+
+    async def _close_transport(self) -> None:
+        transport, self._transport = self._transport, None
+        if transport is not None:
+            await transport.__aexit__(None, None, None)
+
+    def _require_connection(self) -> acp.Agent:
+        self._ensure_open()
+        if self._connection is None:
+            raise ConfigurationError("The ACP worker has not been started.")
+        return self._connection
+
+    def _require_callbacks(self) -> _ClientCallbacks:
+        if self._callbacks is None:
+            raise ConfigurationError("The ACP worker has not been started.")
+        return self._callbacks
+
+    def _ensure_open(self) -> None:
+        self._client._ensure_open()
+        if self._closed or self._unusable:
+            raise ConfigurationError("The ACP worker is closed or unusable.")
 
 
 

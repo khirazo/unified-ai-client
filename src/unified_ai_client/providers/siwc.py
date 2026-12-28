@@ -94,6 +94,7 @@ class SIWCResponsesClient:
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Collect a non-stored streaming Responses request to explicit completion."""
         self._ensure_open()
+        self._ensure_request_supported(request)
         return await generate_with_json_schema_repair(
             request,
             self._generate_once,
@@ -106,6 +107,7 @@ class SIWCResponsesClient:
     ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
         """Yield Responses text deltas and completion for unconstrained requests."""
         self._ensure_open()
+        self._ensure_request_supported(request)
         if request.tools or any(message.role == "tool" or message.tool_calls for message in request.messages):
             raise UnsupportedFeatureError("SIWC application tool calls are not supported in streaming mode.")
         if request.json_schema is not None:
@@ -482,6 +484,13 @@ class SIWCResponsesClient:
     def _ensure_open(self) -> None:
         if self._closed:
             raise ConfigurationError("The SIWC client is closed.")
+
+    @staticmethod
+    def _ensure_request_supported(request: GenerationRequest) -> None:
+        if request.temperature is not None or request.max_tokens is not None or request.stop is not None:
+            raise UnsupportedFeatureError(
+                "The SIWC Responses adapter does not support these generation controls."
+            )
 
 
 async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:

@@ -1,6 +1,7 @@
 """Backend-neutral text generation requests, results, and stream events."""
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -120,6 +121,9 @@ class GenerationRequest:
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: Literal["auto", "none"] = "auto"
     effort: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    stop: str | tuple[str, ...] | list[str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -157,6 +161,7 @@ class GenerationRequest:
             not isinstance(self.effort, str) or not self.effort.strip()
         ):
             raise ConfigurationError("effort must be a non-empty string or None.")
+        _validate_request_controls(self.temperature, self.max_tokens, self.stop)
         if self.json_schema is not None and tools:
             raise ConfigurationError("JSON Schema output and application tools cannot be requested together.")
 
@@ -179,6 +184,28 @@ class GenerationRequest:
             raise ConfigurationError("A tool call must include its matching tool result.")
         object.__setattr__(self, "messages", messages)
         object.__setattr__(self, "tools", tools)
+        if isinstance(self.stop, list):
+            object.__setattr__(self, "stop", tuple(self.stop))
+
+
+@dataclass(frozen=True, slots=True)
+class TextCompletionRequest:
+    """A raw-prompt text completion request for compatible legacy endpoints."""
+
+    model: str
+    prompt: str
+    temperature: float | None = None
+    max_tokens: int | None = None
+    stop: str | tuple[str, ...] | list[str] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ConfigurationError("Model must not be empty.")
+        if not isinstance(self.prompt, str) or not self.prompt:
+            raise ConfigurationError("Text completion prompt must not be empty.")
+        _validate_request_controls(self.temperature, self.max_tokens, self.stop)
+        if isinstance(self.stop, list):
+            object.__setattr__(self, "stop", tuple(self.stop))
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,3 +253,31 @@ def _copy_json_object(value: dict[str, Any], label: str) -> dict[str, Any]:
     if not isinstance(normalized, dict):
         raise ConfigurationError(f"{label} must be an object.")
     return normalized
+
+
+def _validate_request_controls(
+    temperature: float | None,
+    max_tokens: int | None,
+    stop: str | tuple[str, ...] | list[str] | None,
+) -> None:
+    if temperature is not None and (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, (int, float))
+        or (isinstance(temperature, float) and not math.isfinite(temperature))
+        or temperature < 0
+    ):
+        raise ConfigurationError("temperature must be a finite non-negative number or None.")
+    if max_tokens is not None and (
+        isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0
+    ):
+        raise ConfigurationError("max_tokens must be a positive integer or None.")
+    if stop is None:
+        return
+    if isinstance(stop, str):
+        if not stop:
+            raise ConfigurationError("stop must contain non-empty strings.")
+        return
+    if not isinstance(stop, (list, tuple)) or not 1 <= len(stop) <= 4:
+        raise ConfigurationError("stop must be text or a sequence of one to four strings.")
+    if not all(isinstance(item, str) and item for item in stop):
+        raise ConfigurationError("stop must contain non-empty strings.")

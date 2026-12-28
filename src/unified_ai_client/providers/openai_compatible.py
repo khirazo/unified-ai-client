@@ -1,4 +1,4 @@
-"""Asynchronous text generation through OpenAI-compatible Chat Completions APIs."""
+"""Asynchronous text generation through OpenAI-compatible completion APIs."""
 
 import json
 import math
@@ -20,6 +20,7 @@ from unified_ai_client.models import (
     GenerationRequest,
     GenerationResponse,
     Message,
+    TextCompletionRequest,
     TextDelta,
     ToolCall,
 )
@@ -143,6 +144,91 @@ class OpenAICompatibleClient:
             max_retries=self._json_schema_max_retries,
         )
 
+    async def complete_text(self, request: TextCompletionRequest) -> GenerationResponse:
+        """Generate from one raw prompt through the `/completions` endpoint."""
+        self._ensure_open()
+        try:
+            response = await self._http_client.post(
+                f"{self._base_url}/completions",
+                headers=self._headers(),
+                json=self._text_completion_body(request, stream=False),
+            )
+        except httpx.TimeoutException as error:
+            raise ProviderError("The OpenAI-compatible text completion request timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not connect to the OpenAI-compatible endpoint.") from error
+        self._raise_for_status(response)
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError) as error:
+            raise ProviderError("The OpenAI-compatible endpoint returned invalid JSON.") from error
+        if not isinstance(payload, dict):
+            raise ProviderError("The OpenAI-compatible endpoint returned an invalid response.")
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ProviderError("The OpenAI-compatible response did not contain a completion choice.")
+        text = choices[0].get("text")
+        finish_reason = choices[0].get("finish_reason")
+        if not isinstance(text, str) or (finish_reason is not None and not isinstance(finish_reason, str)):
+            raise ProviderError("The OpenAI-compatible response contained an invalid text completion.")
+        return GenerationResponse(text=text, finish_reason=finish_reason)
+
+    async def stream_text(
+        self, request: TextCompletionRequest
+    ) -> AsyncGenerator[TextDelta | GenerationCompleted, None]:
+        """Stream raw-prompt text completions from the `/completions` endpoint."""
+        self._ensure_open()
+        try:
+            async with self._http_client.stream(
+                "POST",
+                f"{self._base_url}/completions",
+                headers=self._headers(),
+                json=self._text_completion_body(request, stream=True),
+            ) as response:
+                self._raise_for_status(response)
+                finish_reason: str | None = None
+                received_done = False
+                async for data in self._sse_data(response):
+                    if data == "[DONE]":
+                        received_done = True
+                        break
+                    event = self._parse_event(data)
+                    choices = event.get("choices")
+                    if not isinstance(choices, list):
+                        if "error" in event:
+                            raise ProviderError("The OpenAI-compatible endpoint reported an error.")
+                        continue
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, dict):
+                        raise ProviderError("The OpenAI-compatible stream contained an invalid choice.")
+                    text = choice.get("text", "")
+                    if not isinstance(text, str):
+                        raise ProviderError("The OpenAI-compatible stream contained invalid text.")
+                    if text:
+                        yield TextDelta(text)
+                    reason = choice.get("finish_reason")
+                    if reason is not None and not isinstance(reason, str):
+                        raise ProviderError("The OpenAI-compatible stream had an invalid finish reason.")
+                    if reason is not None:
+                        finish_reason = reason
+                if not received_done or finish_reason is None:
+                    raise ProviderError("The OpenAI-compatible text stream ended before completion.")
+                yield GenerationCompleted(finish_reason)
+        except (
+            AuthenticationError,
+            ConfigurationError,
+            ProviderError,
+            ProviderRefusalError,
+            UnsupportedFeatureError,
+        ):
+            raise
+        except httpx.TimeoutException as error:
+            raise ProviderError("The OpenAI-compatible text stream timed out.") from error
+        except httpx.RequestError as error:
+            raise ProviderError("Could not read the OpenAI-compatible text stream.") from error
+
     async def _generate_once(self, request: GenerationRequest) -> GenerationResponse:
         """Perform one non-streaming provider request."""
         self._ensure_open()
@@ -260,6 +346,12 @@ class OpenAICompatibleClient:
             "messages": [OpenAICompatibleClient._message_body(message) for message in request.messages],
             "stream": stream,
         }
+        if request.temperature is not None:
+            body["temperature"] = request.temperature
+        if request.max_tokens is not None:
+            body["max_tokens"] = request.max_tokens
+        if request.stop is not None:
+            body["stop"] = request.stop
         if request.json_schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
@@ -283,6 +375,23 @@ class OpenAICompatibleClient:
             ]
             body["tool_choice"] = request.tool_choice
             body["parallel_tool_calls"] = False
+        return body
+
+    @staticmethod
+    def _text_completion_body(
+        request: TextCompletionRequest, *, stream: bool
+    ) -> dict[str, object]:
+        body: dict[str, object] = {
+            "model": request.model,
+            "prompt": request.prompt,
+            "stream": stream,
+        }
+        if request.temperature is not None:
+            body["temperature"] = request.temperature
+        if request.max_tokens is not None:
+            body["max_tokens"] = request.max_tokens
+        if request.stop is not None:
+            body["stop"] = request.stop
         return body
 
     @staticmethod

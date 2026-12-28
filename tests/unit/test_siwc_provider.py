@@ -90,6 +90,23 @@ async def test_effort_is_sent_as_responses_reasoning_configuration() -> None:
 
 
 @pytest.mark.asyncio
+async def test_siwc_rejects_openai_request_controls_before_token_lookup() -> None:
+    auth = FakeAuthenticator()
+    http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={}))
+    )
+    request = GenerationRequest(
+        model="account-model",
+        messages=(Message("user", "Say hello."),),
+        max_tokens=32,
+    )
+    async with SIWCResponsesClient(auth, http_client=http_client) as client:
+        with pytest.raises(UnsupportedFeatureError, match="generation controls"):
+            await client.generate(request)
+    assert auth.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_list_efforts_returns_static_candidates_without_authentication() -> None:
     auth = FakeAuthenticator()
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(500)))

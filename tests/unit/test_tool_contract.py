@@ -8,6 +8,7 @@ from unified_ai_client import (
     Message,
     ToolCall,
     ToolDefinition,
+    TextCompletionRequest,
 )
 from unified_ai_client.errors import ProviderError
 from unified_ai_client.tool_calls import parse_application_tool_call
@@ -46,6 +47,34 @@ def test_tool_definitions_require_unique_names_and_object_schemas() -> None:
                 ToolDefinition("lookup", {"type": "object"}),
             ),
         )
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"temperature": -0.1},
+        {"temperature": float("inf")},
+        {"temperature": True},
+        {"max_tokens": 0},
+        {"max_tokens": True},
+        {"stop": ""},
+        {"stop": ["ok", ""]},
+        {"stop": ["a", "b", "c", "d", "e"]},
+    ],
+)
+def test_generation_request_rejects_invalid_typed_controls(values: dict[str, object]) -> None:
+    with pytest.raises(ConfigurationError):
+        GenerationRequest(
+            model="fake-agent",
+            messages=(Message("user", "Hello."),),
+            **values,
+        )
+
+
+def test_text_completion_request_normalizes_stop_sequence() -> None:
+    request = TextCompletionRequest("model", "raw prompt", stop=["END"])
+
+    assert request.stop == ("END",)
 
 
 def test_acp_tool_call_is_parsed_and_schema_validated() -> None:

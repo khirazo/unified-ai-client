@@ -17,6 +17,7 @@ cwd = ".unified-ai-client-workspace"
 # mode = "workspace-write" # Also observed: "read-only", "agent", "agent-full-access"
 # effort = "high" # Also observed: "low", "medium", "xhigh", "max"
 # router_model = "router-alias" # Only for agents without a selectable model list.
+# permission_policy = "deny" # Options: "deny", "allow_once"; allow_once requires an advertised one-time option.
 # env = { EXAMPLE_SETTING = "value" } # Keep secrets in inherited environment variables.
 # timeout_seconds = 120
 # json_schema_max_retries = 2
@@ -26,6 +27,7 @@ provider = "acp"
 command = ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.101.0"]
 cwd = ".unified-ai-client-workspace"
 model = "model-id-advertised-by-the-agent"
+# permission_policy = "deny" # Options: "deny", "allow_once".
 
 [profiles.bob]
 provider = "acp"
@@ -34,6 +36,7 @@ cwd = ".unified-ai-client-workspace"
 mode = "ask"
 router_model = "bob-auto"
 model = "bob-auto"
+# permission_policy = "deny" # Options: "deny", "allow_once".
 
 [profiles.chatgpt]
 provider = "siwc"
