@@ -4,13 +4,17 @@ The `unified_ai_client` package provides asynchronous adapters for OpenAI-compat
 
 Applications can either manage their own settings and pass selected values to provider constructors, or reuse the library's optional TOML profile loader and client factory. The profile API is available from `unified_ai_client`; it does not require importing or launching the CLI.
 
-## Install for development
+## Install
 
 ```bash
 uv sync
 ```
 
-The package metadata is being converted from the inherited gateway. The repository-local environment exposes the source package for development.
+Install the optional SIWC credential and token-validation dependencies when using SIWC:
+
+```bash
+uv sync --extra siwc
+```
 
 ## Validate a configured backend from the command line
 
@@ -35,17 +39,52 @@ from unified_ai_client.config import create_client, load_profile
 
 async def use_profile() -> None:
     profile = load_profile("unified-ai-client.toml", "local")
-    request = GenerationRequest("your-model", (Message("user", "Say hello."),))
+    request = GenerationRequest(profile.model, (Message("user", "Say hello."),), effort=profile.effort)
     async with await create_client(profile) as client:
         response = await client.generate(request)
         print(response.text)
 ```
 
-`load_profiles(path)` loads all named profiles. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.acp-workspace` next to the TOML file. Applications that manage configuration themselves can continue constructing provider adapters directly.
+`load_profiles(path)` loads all named profiles as a dictionary keyed by profile name. `load_profile(path, name)` loads one profile. The returned `BackendProfile` contains validated non-secret settings; API key values still come from the named environment variable, and SIWC credentials stay in the OS credential manager. When an ACP profile omits `cwd`, the factory uses and creates `.acp-workspace` next to the TOML file. The profile API creates the adapter, but the application still creates each `GenerationRequest`, using `profile.model` and optionally `profile.effort` as shown above.
+
+If the application owns its settings, pass only the chosen values into a constructor instead. This avoids making the library's TOML schema part of the application's configuration contract:
+
+```python
+client = OpenAICompatibleClient(
+    app_settings.endpoint,
+    api_key=app_settings.api_key,
+    timeout_seconds=app_settings.request_timeout,
+)
+async with client:
+    response = await client.generate(
+        GenerationRequest(app_settings.model, (Message("user", "Say hello."),))
+    )
+```
 
 ACP profiles may set `mode`, `effort`, `router_model`, and an `env` mapping. The adapter checks each selected value against the session options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
 
-Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are a static candidate list, so a model may reject a listed value. Discovery uses the same adapter credentials and cleans up ACP processes after listing.
+Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from a temporary initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value` and `display_name`. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Discovery uses the same adapter credentials and closes temporary ACP processes after listing.
+
+```python
+from unified_ai_client.providers import AcpClient, OpenAICompatibleClient, SIWCResponsesClient
+
+async with OpenAICompatibleClient("http://localhost:1234/v1") as client:
+    models = await client.list_models()
+    model_ids = [item.model_id for item in models]
+
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    options = await client.discover()
+    model_choices = options.models or ()
+    mode_choices = options.modes or ()
+    effort_choices = options.efforts or ()
+
+# SIWC uses the same authenticator passed to SIWCResponsesClient.
+async with SIWCResponsesClient(auth) as client:
+    account_models = await client.list_models()
+    effort_candidates = await client.list_efforts()
+```
+
+An empty/`None` ACP option set means the agent did not advertise that selector. `list_models()`, `list_modes()`, or `list_efforts()` raises `UnsupportedFeatureError` when that category is absent. A client created by `create_client(profile)` exposes the same `list_models()`, `list_efforts()`, and `list_modes()` methods through the `ProviderClient` protocol. The item types remain provider-specific as shown above; use the profile's `provider` value or `isinstance()` checks when the application needs fields such as `model_id` or `display_name`.
 
 ## Generate a response
 
@@ -224,3 +263,24 @@ If a provider still returns invalid structured output, the adapter retries with 
 - The OpenAI-compatible adapter does not support client-defined tool calls. A tool-enabled request or a returned tool call raises `UnsupportedFeatureError`.
 - The base URL must be an absolute HTTP or HTTPS URL and is extended with `/chat/completions`.
 - SIWC supports one local account per app ID. A supported Windows, macOS, or Linux credential manager is required; there is no plaintext fallback. Real account flows have not yet been verified on each operating system.
+
+## Public API and errors
+
+Import provider-neutral value types and errors from `unified_ai_client`. Import concrete clients and discovery result types from `unified_ai_client.providers`. Import `BackendProfile`, `ProviderClient`, `load_profile()`, `load_profiles()`, and `create_client()` from `unified_ai_client.config`.
+
+`GenerationRequest` contains a non-empty `model`, a tuple of `Message` values, and optional `json_schema`, `tools`, `tool_choice`, and `effort`. `generate()` returns `GenerationResponse` with `text`, `finish_reason`, and optional `tool_calls`. `stream()` yields `TextDelta` values followed by `GenerationCompleted` on successful completion. Providers may reject a request before sending it when the requested feature is unsupported.
+
+Catch the public exceptions at the boundary appropriate for the application:
+
+| Exception | Meaning |
+| --- | --- |
+| `ConfigurationError` | Invalid profile, constructor setting, or request value |
+| `AuthenticationError` | Provider or ACP agent requires valid authentication |
+| `UnsupportedFeatureError` | The selected adapter does not implement the requested feature or discovery category |
+| `ProviderRefusalError` | The provider refused the request |
+| `ProviderError` | Provider communication or response failure; `status_code` may be set |
+| `StructuredOutputValidationError` | JSON output failed local schema validation after bounded attempts; includes `issues` and `attempts` |
+
+All above derive from `ClientError`. Error messages are designed to avoid exposing credential values or raw provider response bodies. Applications should still avoid logging prompts, outputs, or user account data unless their own privacy policy allows it.
+
+Client-owned HTTP and ACP resources are closed by `async with`. An injected `httpx.AsyncClient` stays owned by the caller. Applications should cancel a running request task when the user cancels work, then leave the client context so cleanup can complete. `aclose()` is available when a context manager does not fit the application's lifecycle.

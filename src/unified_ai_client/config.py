@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from unified_ai_client.errors import ConfigurationError
 from unified_ai_client.models import (
@@ -18,6 +18,11 @@ from unified_ai_client.models import (
     GenerationResponse,
     TextDelta,
 )
+
+if TYPE_CHECKING:
+    from unified_ai_client.providers.acp import AcpOption
+    from unified_ai_client.providers.openai_compatible import OpenAICompatibleModel
+    from unified_ai_client.providers.siwc import SIWCModel
 _PROVIDER_FIELDS = {
     "openai-compatible": {"base_url", "api_key_env"},
     "acp": {"command", "cwd", "mode", "effort", "router_model", "env"},
@@ -57,13 +62,19 @@ class BackendProfile:
 
 
 class ProviderClient(Protocol):
-    """Common lifecycle and generation surface returned by the profile factory."""
+    """Common lifecycle, generation, and discovery surface returned by the profile factory."""
 
     async def __aenter__(self) -> ProviderClient: ...
 
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None: ...
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse: ...
+
+    async def list_models(self) -> tuple[OpenAICompatibleModel | SIWCModel | AcpOption, ...]: ...
+
+    async def list_efforts(self) -> tuple[str | AcpOption, ...]: ...
+
+    async def list_modes(self) -> tuple[str | AcpOption, ...]: ...
 
     def stream(
         self,
