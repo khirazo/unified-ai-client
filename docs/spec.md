@@ -1,4 +1,6 @@
-# ACP Gateway Specification
+# Legacy ACPBox gateway specification
+
+This specification describes the deprecated gateway retained during retirement. It does not define the active `unified_ai_client` library. See the [library quickstart](library-quickstart.md) for the library API and the independent [LLM via ACP repository](https://github.com/khirazo/llm-via-acp) for the maintained gateway product.
 
 ## Purpose
 

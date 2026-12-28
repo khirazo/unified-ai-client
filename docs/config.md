@@ -1,20 +1,18 @@
-# Configuration
+# Legacy ACPBox gateway configuration
+
+This document describes the deprecated `acpbox` gateway retained during retirement. It is not configuration guidance for the active `unified_ai_client` library. The gateway shell launchers and desktop shortcut helper have been removed; use the independent [LLM via ACP repository](https://github.com/khirazo/llm-via-acp) for gateway setup. Library users should use [`unified-ai-client.example.toml`](../unified-ai-client.example.toml) and the [library quickstart](library-quickstart.md).
 
 Chat and Responses POST requests log an internally generated request ID, fixed route name, HTTP status, observed completion outcome, fixed result classification, response phase and elapsed time. Results include `success`, `input_rejected`, `acp_error`, `timeout`, `tool_rejected`, `cancelled`, `incomplete`, and `error`. The phase indicates whether failure was observed before or after response start; successful responses report `after_response`. Unknown errors use a generic classification. These events do not include request or response content. An HTTP completion event does not prove client delivery, and agent stderr and Uvicorn access logs are separate sources of potentially sensitive information.
 
 For client tools, consider setting `acp.workspace` to an operator-created, nearly empty directory dedicated to the agent and separate from the client's working directory. The gateway does not create or protect this directory, prevent access outside it, or modify existing workspace files. The path guard is enabled by default and can reject legitimate calls in existing shared-workspace configurations or when a remote client uses the same path string for a different location. After reviewing that risk, operators can set `gateway.reject_agent_workspace_tool_paths: false` in YAML or `ACPBOX_GATEWAY_REJECT_AGENT_WORKSPACE_TOOL_PATHS=false` in the environment. Environment settings override YAML. Disabling the guard removes this check; individual tool approval remains important.
 
-The repository contains `.acp-workspace/.gitignore`, so a fresh checkout has the default directory while ignoring its other contents. Relative paths are resolved from the gateway process working directory, not the configuration file directory; host launchers enter the repository root, but direct launches from elsewhere must supply an existing workspace. Existing explicit `workspace` settings, including `./workspace`, continue to take precedence; no files are moved automatically.
+The repository contains `.acp-workspace/.gitignore`, so a fresh checkout has the default directory while ignoring its other contents. Relative paths are resolved from the gateway process working directory, not the configuration file directory; direct gateway launches from elsewhere must supply an existing workspace. Existing explicit `workspace` settings, including `./workspace`, continue to take precedence; no files are moved automatically.
 
-**LLM via ACP** is configured via a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. Use `config.example.yaml` as a template. Host launchers do not load `.env`; set process environment variables explicitly.
-
-## Host launchers
-
-From a checkout, `llm-via-acp.ps1` on Windows and `llm-via-acp.sh` on macOS, Linux, or WSL require a YAML file and export its absolute path as `ACPBOX_CONFIG_PATH`. They prefer `uv run --locked -- acpbox`, then a checkout-local `.venv`, then a prepared Python 3.11+ environment with ACPBox already installed. Use `-ConfigPath <path>` in PowerShell or `--config <path>` in the shell launcher when the YAML file is not the checkout's `config.yaml`.
+The deprecated `acpbox` gateway used a YAML file and/or process environment variables. Explicit environment values override YAML; YAML overrides application defaults. The remaining gateway config example is retained for source migration only.
 
 See [agent and platform compatibility](agent-compatibility.md) for tested platform evidence and its limits. See the [agent validation runbook](validation.md) for the isolated direct-gateway and client E2E procedure.
 
-`config.example.yaml` selects the Codex ACP adapter by default and includes disabled examples for other agents. The Claude and active Codex examples use pinned `npx` launch commands used for isolated validation. Use an isolated workspace for live checks, retain `permission_policy: deny`, and do not place credentials in the YAML file.
+`config.example.yaml` contains legacy ACP gateway settings. Do not use it to configure the library. Keep credentials out of configuration files.
 
 ## YAML structure
 
