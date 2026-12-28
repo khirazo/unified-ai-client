@@ -1,0 +1,275 @@
+# ライブラリーのクイックスタート
+
+[English](library-quickstart.md)
+
+`unified_ai_client`は、OpenAI互換Chat CompletionsおよびText Completions API、ACPエージェント、SIWCを使うResponses API向けの非同期アダプターを提供します。
+
+アプリ側で設定を管理してプロバイダーを直接作る方法と、ライブラリーのTOMLプロファイルローダーおよびクライアントファクトリーを使う方法があります。プロファイルAPIはPythonから直接利用でき、CLIの起動を必要としません。
+
+## インストール
+
+次のコマンドは、このリポジトリを開発するために使います。別のアプリにライブラリーを追加する手順ではありません。
+
+```bash
+uv sync
+```
+
+SIWCを使う場合は追加依存関係も入れます。
+
+```bash
+uv sync --extra siwc
+```
+
+## 利用側アプリへの追加
+
+依存関係は、利用側アプリ自身の`pyproject.toml`とlockfileに登録します。開発段階に応じてインストール元を選びます。
+
+両方のプロジェクトを同じマシンで開発するときは、editableなローカルパス依存関係を追加します。
+
+```bash
+uv add --editable /path/to/unified-ai-client
+```
+
+Windowsではチェックアウトへのパスを使います。
+
+```powershell
+uv add --editable "D:\workspace\unified-ai-client"
+```
+
+SIWC用の追加依存関係も必要な場合は、extrasをパスに付けます。
+
+```powershell
+uv add --editable "D:\workspace\unified-ai-client[siwc]"
+```
+
+GitHubリポジトリがpublicになり、タグ付きソースリリースが存在したら、タグを指定してインストールできます。`v0.1.0`は例なので、実際に存在するタグへ置き換えてください。
+
+```bash
+uv add git+https://github.com/khirazo/unified-ai-client --tag v0.1.0
+```
+
+特定のタグを使うと、利用側アプリの依存先を特定のソースリリースに固定できます。
+
+インストール後、アプリのPythonコードから`unified_ai_client`をimportします。検証用CLIはプロファイルと接続先の確認に便利ですが、ライブラリー利用に必要ではありません。
+
+## CLIでプロファイルを検証する
+
+任意の検証用CLIはTOMLから秘密情報を含まないプロファイルを読みます。[`unified-ai-client.example.toml`](../unified-ai-client.example.toml)をコピーして`unified-ai-client.toml`を作り、provider、model、endpointを編集します。ACPの相対`cwd`はTOMLファイルのあるディレクトリを基準に解決されます。
+
+```bash
+uv sync --extra siwc
+uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Reply with a short greeting."
+uv run unified-ai-client list models --config unified-ai-client.toml --profile local
+```
+
+OpenAI互換APIキーは`api_key_env`で指定した環境変数から読み込みます。SIWCは初回にシステムブラウザーを開き、トークンを対応OSの資格情報マネージャーへ保存します。CLIは応答テキストを標準出力へ、安全なエラーを標準エラーへ出します。アプリケーションツール呼び出しはCLIでは有効になりません。
+
+## プロファイルをアプリから使う
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.config import create_client, load_profile
+
+
+async def use_profile() -> str:
+    profile = load_profile("unified-ai-client.toml", "local")
+    request = GenerationRequest(
+        profile.model,
+        (Message("user", "短い挨拶を書いてください。"),),
+        effort=profile.effort,
+    )
+    async with await create_client(profile) as client:
+        response = await client.generate(request)
+        return response.text
+```
+
+`load_profiles(path)`はプロファイル名をキーとする辞書を返します。`load_profile(path, name)`は指定名のプロファイルを返します。APIキーの値は指定された環境変数から取得し、SIWC資格情報はOSの資格情報マネージャーに保管します。ACPプロファイルで`cwd`を省略すると、TOMLファイルと同じ場所に`.unified-ai-client-workspace`を使います。
+
+アプリ独自の設定を使う場合は、設定値をアダプターのコンストラクターへ渡します。これにより、アプリの設定形式をライブラリーのTOML形式に依存させずに済みます。
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import OpenAICompatibleClient
+
+
+async def use_app_settings(app_settings) -> str:
+    async with OpenAICompatibleClient(
+        app_settings.endpoint,
+        api_key=app_settings.api_key,
+        timeout_seconds=app_settings.request_timeout,
+    ) as client:
+        response = await client.generate(
+            GenerationRequest(
+                app_settings.model,
+                (Message("user", "短い挨拶を書いてください。"),),
+            )
+        )
+        return response.text
+```
+
+## 応答を生成する
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import OpenAICompatibleClient
+
+
+async def generate() -> str:
+    request = GenerationRequest(
+        model="your-model",
+        messages=(Message("user", "短い挨拶を書いてください。"),),
+    )
+    async with OpenAICompatibleClient(
+        "http://localhost:1234/v1",
+        api_key=None,
+    ) as client:
+        response = await client.generate(request)
+        return response.text
+```
+
+APIキーが必要なendpointでのみ設定します。アダプターはキーをログや例外へ出力せず、providerの応答本文もエラーに含めません。
+
+Chat Completionsでは`temperature`、`max_tokens`、`stop`を指定できます。これらを転送するのはOpenAI互換アダプターだけです。ACPとSIWCは未対応として明示的に拒否します。
+
+## OpenAI互換Text Completionsを使う
+
+Text Completionsはraw promptを1つ受け取り、`/completions`を呼び出します。アプリ固有のpromptを生成・加工しません。
+
+```python
+from unified_ai_client import TextCompletionRequest
+from unified_ai_client.providers import OpenAICompatibleClient
+
+async with OpenAICompatibleClient("http://localhost:1234/v1") as client:
+    response = await client.complete_text(
+        TextCompletionRequest(
+            model="your-model",
+            prompt="短い挨拶を書いてください。",
+            temperature=0.2,
+            max_tokens=64,
+            stop=("\n",),
+        )
+    )
+```
+
+ストリーミングには`client.stream_text(request)`を使います。promptの組み立てやモデル固有のstop token選択はアプリ側で行います。
+
+## テキストをストリーミングする
+
+```python
+from unified_ai_client import GenerationCompleted, GenerationRequest, Message, TextDelta
+
+request = GenerationRequest(
+    model="your-model",
+    messages=(Message("user", "1から3まで数えてください。"),),
+)
+
+async for event in client.stream(request):
+    if isinstance(event, TextDelta):
+        print(event.text, end="", flush=True)
+    elif isinstance(event, GenerationCompleted):
+        print(f"\nFinished: {event.finish_reason}")
+```
+
+`async for`を抜けるとストリームが閉じられます。クライアントは非同期コンテキストマネージャーで閉じるか、`await client.aclose()`を呼びます。
+
+## ACPエージェントを使う
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import AcpClient, AcpPermissionPolicy
+
+request = GenerationRequest(
+    model="model-id-advertised-by-the-agent",
+    messages=(Message("user", "短い挨拶を書いてください。"),),
+)
+
+async with AcpClient(
+    ["agent-command", "acp"],
+    cwd=".",
+    permission_policy=AcpPermissionPolicy.ALLOW_ONCE,
+) as client:
+    response = await client.generate(request)
+```
+
+指定するmodelはACPエージェントが提供する必要があります。通常の`generate()`または`stream()`ごとにエージェントプロセスとsessionを開始します。エージェントのpermission requestは既定で拒否されます。`allow_once`を使うにはエージェントがその選択肢を提供している必要があります。worker APIでは1つのプロセスと接続を再利用しながら、操作ごとに新しいsessionを作れます。
+
+## SIWCでサインインする
+
+SIWCを使うには、利用側アプリに`siwc`追加依存関係を入れます。アプリごとに安定した`app_id`を使います。初回登録時に`app_name`が表示されます。
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import SIWCAuthenticator, SIWCResponsesClient
+
+
+async def use_siwc() -> str:
+    auth = SIWCAuthenticator(
+        app_id="com.example.translation-tool",
+        app_name="Translation Tool",
+    )
+    account = await auth.status()
+    if account is None:
+        account = await auth.login()
+
+    async with SIWCResponsesClient(auth) as client:
+        response = await client.generate(
+            GenerationRequest(
+                model="model-slug-from-account-catalog",
+                messages=(Message("user", "短い挨拶を書いてください。"),),
+            )
+        )
+        return response.text
+```
+
+`await auth.logout()`はrefresh tokenの失効を試み、ローカルのトークンを削除します。対応するWindows、macOS、Linux資格情報マネージャーが必要です。平文保存へのフォールバックはありません。
+
+## アプリケーションツール呼び出しを処理する
+
+アプリは`ToolDefinition`で関数名とJSON Schemaを渡します。ライブラリーは返された呼び出しと引数を検証し、関数そのものは実行しません。アプリがツールを実行し、その結果を`tool`メッセージとして次のリクエストへ含めます。現状、各応答で扱える呼び出しは最大1件で、ストリーミング中のツール呼び出しには対応しません。
+
+```python
+from unified_ai_client import GenerationRequest, Message, ToolDefinition
+
+request = GenerationRequest(
+    model="model-id",
+    messages=(Message("user", "現在のプロジェクト名を調べてください。"),),
+    tools=(
+        ToolDefinition(
+            "lookup_title",
+            {
+                "type": "object",
+                "properties": {"key": {"type": "string"}},
+                "required": ["key"],
+                "additionalProperties": False,
+            },
+        ),
+    ),
+)
+
+response = await client.generate(request)
+if response.tool_calls:
+    call = response.tool_calls[0]
+    result_text = await application_lookup(call.arguments)
+```
+
+## 厳密なJSON Schema出力を要求する
+
+`GenerationRequest`に`JsonSchemaFormat`を設定します。アダプターはproviderへschema制約を送り、返却されたJSONをローカルでもparseおよびschema検証します。アプリ固有の業務ルールはアプリ側で検証してください。schema制約付きリクエストはストリーミング非対応です。無効な応答に対する再試行回数は、対応アダプターの`json_schema_max_retries`で設定できます。
+
+## 現在の制限
+
+- アダプターはテキストの入出力に対応します。
+- OpenAI互換APIのURLには絶対HTTPまたはHTTPS URLを指定します。Chat Completions用に`/chat/completions`が追加されます。
+- SIWCはアプリIDごとにローカルアカウントを1つ使います。
+- providerやモデルがサポートしない機能は明示的なエラーになります。
+- SIWCの実アカウントフローは、すべてのOSで検証済みではありません。
+
+## 公開APIとエラー
+
+共通の値型とエラーは`unified_ai_client`からimportします。具体的なクライアントは`unified_ai_client.providers`から、`BackendProfile`、`ProviderClient`、`load_profile()`、`load_profiles()`、`create_client()`は`unified_ai_client.config`からimportします。
+
+公開エラーには`ConfigurationError`、`AuthenticationError`、`UnsupportedFeatureError`、`ProviderRefusalError`、`ProviderError`、`StructuredOutputValidationError`があります。これらはすべて`ClientError`を継承します。エラーメッセージには資格情報やraw provider response bodyを含めない設計ですが、アプリ側でもprompt、応答、アカウント情報のログ出力に注意してください。
+
+ライブラリーが作成したHTTPやACPリソースは`async with`を抜けると閉じられます。呼び出し側から注入した`httpx.AsyncClient`は呼び出し側が所有します。キャンセル時はリクエストtaskをキャンセルしてからクライアントのコンテキストを抜け、後処理を完了させてください。
+
+機能ごとの細かな制約や、各APIの完全な例は[英語版クイックスタート](library-quickstart.md)も参照してください。

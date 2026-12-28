@@ -1,10 +1,14 @@
 # Library quickstart
 
+[日本語版](library-quickstart.ja.md)
+
 The `unified_ai_client` package provides asynchronous adapters for OpenAI-compatible Chat Completions and Text Completions APIs, ACP agents, and Sign in with ChatGPT (SIWC).
 
 Applications can either manage their own settings and pass selected values to provider constructors, or reuse the library's optional TOML profile loader and client factory. The profile API is available from `unified_ai_client`; it does not require importing or launching the CLI.
 
 ## Install
+
+The following commands install the repository checkout for development. They do not add the library to a separate application:
 
 ```bash
 uv sync
@@ -15,6 +19,38 @@ Install the optional SIWC credential and token-validation dependencies when usin
 ```bash
 uv sync --extra siwc
 ```
+
+## Install in a consuming application
+
+Add this project as a dependency in the consuming application's own `pyproject.toml` and lockfile. The installation source depends on the stage of development.
+
+For local development when both projects are available on the same machine, add an editable path dependency:
+
+```bash
+uv add --editable /path/to/unified-ai-client
+```
+
+On Windows, use the path to the checkout, for example:
+
+```powershell
+uv add --editable "D:\workspace\unified-ai-client"
+```
+
+After the GitHub repository is public, an application can use a tagged source release. Replace the example tag with a tag that actually exists in the repository:
+
+```bash
+uv add git+https://github.com/khirazo/unified-ai-client --tag v0.1.0
+```
+
+Pinning a tag keeps the application's dependency tied to a specific source release. Use the optional `siwc` dependency extra if the consuming application uses Sign in with ChatGPT. For a local checkout, include the extra in the path:
+
+```powershell
+uv add --editable "D:\workspace\unified-ai-client[siwc]"
+```
+
+The core package does not require these optional dependencies for OpenAI-compatible or ACP use.
+
+Once installed, import `unified_ai_client` in application code. The command-line interface is a separate convenience for validating profiles and is not required by library consumers.
 
 ## Validate a configured backend from the command line
 

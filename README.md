@@ -1,5 +1,7 @@
 # Unified AI Client
 
+[日本語版](README.ja.md)
+
 Unified AI Client is an embeddable asynchronous Python library for calling OpenAI-compatible Chat Completions and Text Completions APIs, Agent Client Protocol (ACP) agents, and the OpenAI Responses API with Sign in with ChatGPT (SIWC) credentials.
 
 The package import name is `unified_ai_client`. Applications can own their configuration and construct an adapter directly, or pass a TOML profile to the library's profile loader and client factory. The validation CLI uses the same profile API; applications do not need to invoke the CLI.
@@ -17,6 +19,20 @@ Install the SIWC credential storage and token-validation dependencies when using
 ```bash
 uv sync --extra siwc
 ```
+
+The commands above install this repository for development. A consuming application should add the library as a dependency in the application's own project. During local development, use an editable path dependency:
+
+```bash
+uv add --editable /path/to/unified-ai-client
+```
+
+After the repository is public and a version tag is available, an application can install that tagged source directly:
+
+```bash
+uv add git+https://github.com/khirazo/unified-ai-client --tag v0.1.0
+```
+
+Use the `[siwc]` extra when an application uses SIWC. See the [library quickstart](docs/library-quickstart.md#install-in-a-consuming-application) for the full installation steps.
 
 ## First request
 
@@ -49,7 +65,7 @@ Choose one of two configuration paths:
 - **Application-managed settings:** instantiate `OpenAICompatibleClient`, `AcpClient`, or `SIWCResponsesClient` directly and pass the values your application manages.
 - **Library-managed TOML profiles:** use `load_profile()` or `load_profiles()` and `create_client()` from `unified_ai_client.config`. This supports the same non-secret profile settings used by the CLI. Credentials remain in environment variables or the OS credential manager.
 
-The [library quickstart](docs/library-quickstart.md) documents both paths, generation and streaming, discovery of models/efforts/modes, structured output, application tool calls, authentication, errors, and provider limits. The [`unified-ai-client.example.toml`](unified-ai-client.example.toml) file shows all provider profile shapes.
+The [library quickstart](docs/library-quickstart.md) documents both paths, generation and streaming, discovery of models/efforts/modes, structured output, application tool calls, authentication, errors, and provider limits. The [`unified-ai-client.example.toml`](unified-ai-client.example.toml) file shows all provider profile shapes. A [Japanese quickstart](docs/library-quickstart.ja.md) is also available.
 
 ## Provider coverage
 
