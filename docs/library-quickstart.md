@@ -198,6 +198,8 @@ Call `await auth.logout()` to attempt remote refresh-token revocation and clear 
 
 For unsuccessful SIWC Responses requests, provider errors include the HTTP status and safe error metadata (`type`, `code`, and `param`) when supplied. If metadata is absent, the error reports only the content type, JSON response shape, and allowlisted field names. The provider's free-form error message and response body are omitted.
 
+For local troubleshooting, set `UNIFIED_AI_CLIENT_SIWC_ERROR_LOG` to a file path before making a request. Failed SIWC responses are appended as JSON Lines with the operation, status, content type, request ID, and raw response body. Request headers and request bodies are never written. Review the file before sharing it because provider error text can contain request-specific information. If the log cannot be written, the original provider error is still returned.
+
 ## Handle an application tool call
 
 ```python

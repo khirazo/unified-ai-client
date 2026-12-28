@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import re
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
@@ -130,7 +131,7 @@ class SIWCResponsesClient:
             raise ProviderError("The SIWC model catalog request timed out.") from error
         except httpx.RequestError as error:
             raise ProviderError("Could not load the SIWC model catalog.") from error
-        self._raise_for_status(response, "model catalog")
+        await self._raise_for_status(response, "model catalog")
         try:
             payload = response.json()
         except (json.JSONDecodeError, ValueError) as error:
@@ -189,7 +190,7 @@ class SIWCResponsesClient:
             raise ProviderError("The SIWC Responses API request timed out.") from error
         except httpx.RequestError as error:
             raise ProviderError("Could not connect to the SIWC Responses API.") from error
-        self._raise_for_status(response, "Responses API")
+        await self._raise_for_status(response, "Responses API")
         try:
             payload = response.json()
         except (json.JSONDecodeError, ValueError) as error:
@@ -262,7 +263,7 @@ class SIWCResponsesClient:
                 },
                 json=self._request_body(request),
             ) as response:
-                self._raise_for_status(response, "Responses API")
+                await self._raise_for_status(response, "Responses API")
                 completed = False
                 async for data in _sse_data(response):
                     if data == "[DONE]":
@@ -378,9 +379,10 @@ class SIWCResponsesClient:
         }
 
     @staticmethod
-    def _raise_for_status(response: httpx.Response, operation: str) -> None:
+    async def _raise_for_status(response: httpx.Response, operation: str) -> None:
         if response.is_success:
             return
+        await SIWCResponsesClient._write_error_debug_log(response, operation)
         if response.status_code in {401, 403}:
             raise AuthenticationError(f"The SIWC {operation} rejected the access token.")
         detail = SIWCResponsesClient._safe_error_metadata(response)
@@ -389,6 +391,33 @@ class SIWCResponsesClient:
             f"The SIWC {operation} returned HTTP {response.status_code}{suffix}.",
             status_code=response.status_code,
         )
+
+    @staticmethod
+    async def _write_error_debug_log(response: httpx.Response, operation: str) -> None:
+        path = os.environ.get("UNIFIED_AI_CLIENT_SIWC_ERROR_LOG")
+        if not path:
+            return
+        try:
+            body = await response.aread()
+        except httpx.HTTPError:
+            body = b""
+        record = {
+            "operation": operation,
+            "status_code": response.status_code,
+            "content_type": response.headers.get("content-type"),
+            "request_id": response.headers.get("x-request-id"),
+            "response_body": body.decode("utf-8", errors="replace"),
+        }
+        try:
+            await asyncio.to_thread(SIWCResponsesClient._append_debug_record, path, record)
+        except OSError:
+            # Diagnostics must not replace the provider error being reported.
+            return
+
+    @staticmethod
+    def _append_debug_record(path: str, record: dict[str, object]) -> None:
+        with open(path, "a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     @staticmethod
     def _safe_error_metadata(response: httpx.Response) -> str:
