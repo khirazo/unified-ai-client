@@ -161,8 +161,14 @@ class _CredentialFileLock:
         timeout_seconds: float,
         cancelled: threading.Event | None = None,
     ) -> None:
-        lock_root = Path(tempfile.gettempdir()) / "unified-ai-client-locks"
-        lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            lock_root = Path(os.environ["LOCALAPPDATA"]) / "unified-ai-client" / "locks"
+        else:
+            lock_root = Path(tempfile.gettempdir()) / "unified-ai-client-locks"
+        try:
+            lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as error:
+            raise AuthenticationError("Could not access the SIWC credential lock directory.") from error
         if os.name != "nt":
             lock_root.chmod(0o700)
         self.path = lock_root / f"{lock_id}.lock"

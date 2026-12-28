@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,11 @@ from urllib.request import urlopen
 import pytest
 
 from unified_ai_client.errors import AuthenticationError, ConfigurationError
-from unified_ai_client.providers.siwc_auth import Credentials, SIWCAuthenticator
+from unified_ai_client.providers.siwc_auth import (
+    Credentials,
+    SIWCAuthenticator,
+    _CredentialFileLock,
+)
 
 
 class MemoryStore:
@@ -68,6 +73,17 @@ def test_authenticator_uses_app_specific_store_namespace() -> None:
     second = SIWCAuthenticator("other.product", "Other Product", store=MemoryStore())
 
     assert first.service_name != second.service_name
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows SIWC lock directory")
+def test_windows_credential_lock_uses_local_app_data(tmp_path, monkeypatch) -> None:
+    app_data = tmp_path / "LocalAppData"
+    monkeypatch.setenv("LOCALAPPDATA", str(app_data))
+
+    lock = _CredentialFileLock("test-lock", 1.0)
+    with lock:
+        assert lock.path == app_data / "unified-ai-client" / "locks" / "test-lock.lock"
+        assert lock.path.exists()
 
 
 def test_authenticator_validates_app_identity() -> None:
