@@ -604,6 +604,34 @@ async def test_acp_discovery_exposes_additive_selector_metadata(tmp_path: Path) 
     assert effort.description == "Controls reasoning depth"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_mode", [False, True])
+async def test_acp_discovery_applies_configured_mode_before_reporting_models(
+    tmp_path: Path,
+    legacy_mode: bool,
+) -> None:
+    trace_path = tmp_path / "mode-discovery-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    environment = {"FAKE_ACP_TRACE": str(trace_path), "FAKE_ACP_DYNAMIC_MODEL": "1"}
+    if legacy_mode:
+        environment["FAKE_ACP_LEGACY_MODE"] = "1"
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env=environment,
+        mode="ask",
+    ) as client:
+        discovery = await client.discover()
+
+    assert [item.value for item in discovery.models or ()] == ["ask-model"]
+    mode = next(item for item in discovery.selectors if item.category == "mode")
+    assert mode.current_value == "ask"
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    expected_setter = "session/set_mode" if legacy_mode else "session/set_config_option"
+    assert expected_setter in [item["method"] for item in trace]
+
+
 def test_acp_discovery_and_option_legacy_positional_constructors_remain_valid() -> None:
     option = AcpOption("model-a", "Model A")
     discovery = AcpDiscovery((option,), None, None)

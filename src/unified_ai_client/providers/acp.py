@@ -199,6 +199,14 @@ class _ClientCallbacks:
             return
 
 
+class AcpStderrMode(str, Enum):
+    """How an ACP agent process exposes standard error."""
+
+    INHERIT = "inherit"
+    PIPE = "pipe"
+    DEVNULL = "devnull"
+
+
 class AcpPermissionPolicy(str, Enum):
     """Permission response policy for ACP agent-native requests."""
 
@@ -354,6 +362,12 @@ class AcpDiscovery:
     selectors: tuple[AcpSelector, ...] = ()
 
 
+async def _discard_stderr(stream: asyncio.StreamReader) -> None:
+    """Drain child stderr without retaining or forwarding its contents."""
+    while await stream.read(64 * 1024):
+        pass
+
+
 class AcpClient:
     """Generate text through an ACP agent, reusing each session for schema repairs."""
 
@@ -371,6 +385,7 @@ class AcpClient:
         permission_observer_context: str | None = None,
         timeout_seconds: float = 300.0,
         json_schema_max_retries: int = 2,
+        stderr_mode: AcpStderrMode = AcpStderrMode.DEVNULL,
     ) -> None:
         if not isinstance(command, list) or not command or not all(
             isinstance(part, str) and part for part in command
@@ -390,6 +405,8 @@ class AcpClient:
         for name, value in (("mode", mode), ("effort", effort), ("router_model", router_model)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ConfigurationError(f"{name} must be a non-empty string or None.")
+        if not isinstance(stderr_mode, AcpStderrMode):
+            raise ConfigurationError("stderr_mode must be an AcpStderrMode value.")
         if not isinstance(permission_policy, AcpPermissionPolicy):
             raise ConfigurationError("permission_policy must be an AcpPermissionPolicy value.")
         if permission_observer is not None and not callable(permission_observer):
@@ -403,6 +420,7 @@ class AcpClient:
         self._mode = mode
         self._effort = effort
         self._router_model = router_model
+        self._stderr_mode = stderr_mode
         self._permission_policy = permission_policy
         self._permission_observer = permission_observer
         self._permission_observer_context = permission_observer_context
@@ -442,8 +460,9 @@ class AcpClient:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
+                    callbacks = self._new_callbacks()
                     connection = acp.connect_to_agent(
-                        self._new_callbacks(), writer, reader
+                        callbacks, writer, reader
                     )
                     try:
                         await connection.initialize(
@@ -454,6 +473,9 @@ class AcpClient:
                         session = await connection.new_session(
                             cwd=str(self._cwd),
                             mcp_servers=[],
+                        )
+                        session = await _apply_configured_discovery_mode(
+                            self, connection, callbacks, session
                         )
                         return _discovery_from_session(self, session)
                     finally:
@@ -710,6 +732,12 @@ class AcpClient:
     async def _agent_transport(self) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
         job = None
         reader_drain: asyncio.Task[bytes] | None = None
+        stderr_drain: asyncio.Task[None] | None = None
+        stderr = {
+            AcpStderrMode.INHERIT: None,
+            AcpStderrMode.PIPE: asyncio.subprocess.PIPE,
+            AcpStderrMode.DEVNULL: asyncio.subprocess.DEVNULL,
+        }[self._stderr_mode]
         command = self._command
         if sys.platform == "win32":
             from unified_ai_client.providers._windows_job import WindowsProcessJob
@@ -723,9 +751,11 @@ class AcpClient:
                 *command[1:],
                 env=self._env,
                 cwd=self._cwd,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=stderr,
                 shutdown_timeout=0.1 if job is not None else 2.0,
-            ) as (reader, writer, _process):
+            ) as (reader, writer, process):
+                if self._stderr_mode is AcpStderrMode.PIPE and process.stderr is not None:
+                    stderr_drain = asyncio.create_task(_discard_stderr(process.stderr))
                 try:
                     if job is not None:
                         ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
@@ -742,6 +772,9 @@ class AcpClient:
                 if reader_drain is not None:
                     with suppress(Exception):
                         await reader_drain
+                if stderr_drain is not None:
+                    with suppress(Exception):
+                        await stderr_drain
             finally:
                 if job is not None:
                     job.close()
@@ -959,7 +992,11 @@ class AcpWorker:
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
                     connection = self._require_connection()
+                    callbacks = self._require_callbacks()
                     session = await _owned_new_session(connection, self._client._cwd)
+                    session = await _apply_configured_discovery_mode(
+                        self._client, connection, callbacks, session
+                    )
                     return _discovery_from_session(self._client, session)
             except TimeoutError as error:
                 await self._mark_unusable()
@@ -1304,6 +1341,46 @@ class AcpWorker:
         if self._closed or self._unusable:
             raise ConfigurationError("The ACP worker is closed or unusable.")
 
+
+
+async def _apply_configured_discovery_mode(
+    client: AcpClient,
+    connection: acp.Agent,
+    callbacks: _ClientCallbacks,
+    session: acp.NewSessionResponse,
+) -> acp.NewSessionResponse:
+    """Apply the client's configured mode before reporting mode-dependent selectors."""
+    mode = client._mode
+    if mode is None:
+        return session
+
+    config_options = session.config_options
+    mode_selector = _find_config_selector(config_options, "mode")
+    if mode_selector is not None:
+        updated_options = await _set_config_option(
+            connection, session.session_id, config_options, "mode", mode
+        )
+        return session.model_copy(update={"config_options": updated_options})
+
+    mode_state = session.modes
+    if mode_state is None or mode not in {item.id for item in mode_state.available_modes}:
+        raise AcpUnsupportedFeatureError(
+            "The requested ACP mode is unavailable.", code=AcpErrorCode.MODE_UNAVAILABLE
+        )
+    if mode == mode_state.current_mode_id:
+        return session
+
+    await connection.set_session_mode(mode, session.session_id)
+    await asyncio.sleep(0)
+    if callbacks.mode_updates.get(session.session_id) != mode:
+        raise _acp_provider_error(
+            "The ACP agent did not confirm the requested mode.",
+            AcpErrorCode.SELECTION_UNCONFIRMED,
+            AcpWorkerDisposition.CLOSED,
+        )
+    updated_options = callbacks.config_updates.get(session.session_id, config_options)
+    updated_modes = mode_state.model_copy(update={"current_mode_id": mode})
+    return session.model_copy(update={"modes": updated_modes, "config_options": updated_options})
 
 
 def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) -> AcpDiscovery:
