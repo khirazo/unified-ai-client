@@ -16,18 +16,27 @@ from unified_ai_client import (
     JsonSchemaFormat,
     Message,
     StructuredOutputValidationError,
-    ProviderError,
     ToolDefinition,
     ToolCall,
     TextDelta,
     UnsupportedFeatureError,
 )
 from unified_ai_client.providers.acp import (
+    AcpCapabilityAvailability,
+    AcpAuthenticationError,
     AcpClient,
+    AcpDiscoverySource,
+    AcpErrorCode,
+    AcpPermissionDecision,
+    AcpPermissionOutcome,
     AcpPermissionPolicy,
+    AcpProviderError,
+    AcpUnsupportedFeatureError,
+    AcpWorkerDisposition,
     _ClientCallbacks,
     _finish_cleanup,
 )
+from unified_ai_client.providers import AcpDiscovery, AcpOption
 
 
 @pytest.mark.asyncio
@@ -153,11 +162,58 @@ async def test_acp_rejects_unavailable_effort_without_prompting(tmp_path: Path) 
         cwd=tmp_path,
         env={"FAKE_ACP_TRACE": str(trace_path)},
     ) as client:
-        with pytest.raises(UnsupportedFeatureError, match="effort options"):
+        with pytest.raises(AcpUnsupportedFeatureError, match="effort options") as exc_info:
             await client.generate(request)
+        assert exc_info.value.code is AcpErrorCode.EFFORT_UNAVAILABLE
 
     trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+async def test_acp_worker_keeps_connection_after_pre_prompt_selector_validation(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl")},
+    ) as client:
+        async with client.open_worker() as worker:
+            with pytest.raises(AcpUnsupportedFeatureError) as exc_info:
+                await worker.generate(
+                    GenerationRequest(
+                        "model-a", (Message("user", "Check selector."),), effort="unknown"
+                    )
+                )
+            response = await worker.generate(
+                GenerationRequest("model-a", (Message("user", "Continue."),))
+            )
+
+    assert exc_info.value.code is AcpErrorCode.EFFORT_UNAVAILABLE
+    assert exc_info.value.worker_disposition is AcpWorkerDisposition.REUSABLE
+    assert response.text == "selected"
+
+
+@pytest.mark.asyncio
+async def test_acp_selector_confirmation_failure_has_stable_code(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl"),
+            "FAKE_ACP_IGNORE_CONFIG_VALUE": "high",
+        },
+    ) as client:
+        with pytest.raises(AcpProviderError) as exc_info:
+            await client.generate(
+                GenerationRequest(
+                    "model-a", (Message("user", "Select effort."),), effort="high"
+                )
+            )
+
+    assert exc_info.value.code is AcpErrorCode.SELECTION_UNCONFIRMED
+    assert exc_info.value.worker_disposition is AcpWorkerDisposition.CLOSED
 
 
 @pytest.mark.asyncio
@@ -280,6 +336,116 @@ async def test_acp_discovery_lists_models_without_prompting(tmp_path: Path) -> N
     assert [(item.value, item.display_name) for item in models] == [("fake-agent", "Fake Agent")]
     trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert [item["method"] for item in trace] == ["initialize", "session/new"]
+
+
+@pytest.mark.asyncio
+async def test_acp_discovery_exposes_additive_selector_metadata(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl")},
+    ) as client:
+        discovery = await client.discover()
+
+    assert [(item.value, item.display_name) for item in discovery.models or ()] == [
+        ("model-a", "Model A"),
+        ("model-b", "Model B"),
+    ]
+    model = next(item for item in discovery.selectors if item.category == "model")
+    mode = next(item for item in discovery.selectors if item.category == "mode")
+    effort = next(item for item in discovery.selectors if item.category == "thought_level")
+    assert model.source is AcpDiscoverySource.CONFIG_OPTION
+    assert model.config_id == "model"
+    assert model.current_value == "model-a"
+    assert model.current_value_reported is True
+    assert model.availability is AcpCapabilityAvailability.AVAILABLE
+    assert mode.current_value == "code"
+    assert effort.options[1].description == "Detailed reasoning"
+    assert effort.description == "Controls reasoning depth"
+
+
+def test_acp_discovery_and_option_legacy_positional_constructors_remain_valid() -> None:
+    option = AcpOption("model-a", "Model A")
+    discovery = AcpDiscovery((option,), None, None)
+    assert option.description is None
+    assert discovery.models == (option,)
+    assert discovery.selectors == ()
+
+
+@pytest.mark.asyncio
+async def test_acp_legacy_mode_discovery_records_its_source(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl"), "FAKE_ACP_LEGACY_MODE": "1"},
+    ) as client:
+        discovery = await client.discover()
+
+    mode = next(item for item in discovery.selectors if item.category == "mode")
+    assert mode.source is AcpDiscoverySource.LEGACY_MODE
+    assert mode.current_value == "code"
+
+
+@pytest.mark.asyncio
+async def test_acp_discovery_distinguishes_empty_choices_unknown_and_unreported(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl"),
+            "FAKE_ACP_EMPTY_UNKNOWN_CATEGORY": "1",
+        },
+    ) as client:
+        discovery = await client.discover()
+
+    custom = next(item for item in discovery.selectors if item.category == "custom_category")
+    assert custom.config_id == "custom-config-id"
+    assert custom.options == ()
+    assert custom.availability is AcpCapabilityAvailability.AVAILABLE
+    assert custom.current_value == "custom-current"
+    assert custom.current_value_reported is True
+    grouped = next(item for item in discovery.selectors if item.category == "grouped_category")
+    assert grouped.options[0].group_id == "group-id"
+    assert grouped.options[0].group_name == "Group name"
+
+    legacy_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    async with AcpClient(
+        [sys.executable, str(legacy_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(tmp_path / "legacy-trace.jsonl")},
+    ) as client:
+        legacy_discovery = await client.discover()
+    mode = next(item for item in legacy_discovery.selectors if item.category == "mode")
+    assert mode.availability is AcpCapabilityAvailability.UNREPORTED
+    assert mode.current_value_reported is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("environment", "error_type", "expected_code"),
+    [
+        ({"FAKE_ACP_SESSION_ERROR": "auth"}, AcpAuthenticationError, AcpErrorCode.AUTHENTICATION_REQUIRED),
+        ({"FAKE_ACP_SESSION_ERROR": "agent"}, AcpProviderError, AcpErrorCode.AGENT_REJECTED),
+        ({"FAKE_ACP_MALFORMED_RESPONSE": "1"}, AcpProviderError, AcpErrorCode.INVALID_RESPONSE),
+    ],
+)
+async def test_acp_discovery_classifies_auth_agent_and_protocol_failures(
+    tmp_path: Path,
+    environment: dict[str, str],
+    error_type: type[Exception],
+    expected_code: AcpErrorCode,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    env = {"FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl"), **environment}
+    async with AcpClient([sys.executable, str(fake_agent)], cwd=tmp_path, env=env) as client:
+        with pytest.raises(error_type) as exc_info:
+            await client.discover()
+
+    assert exc_info.value.code is expected_code
+    assert "private agent detail" not in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -464,8 +630,9 @@ async def test_acp_rejects_tool_call_when_tool_choice_is_none(tmp_path: Path) ->
             "FAKE_ACP_TOOL_CALL": "1",
         },
     ) as client:
-        with pytest.raises(ProviderError, match="tool_choice"):
+        with pytest.raises(AcpProviderError, match="tool_choice") as exc_info:
             await client.generate(request)
+        assert exc_info.value.code is AcpErrorCode.INVALID_RESPONSE
 
 
 @pytest.mark.asyncio
@@ -537,8 +704,10 @@ async def test_acp_worker_timeout_closes_worker_without_unhandled_prompt_task(
             timeout_seconds=0.2,
         ) as client:
             async with client.open_worker() as worker:
-                with pytest.raises(ProviderError, match="timed out"):
+                with pytest.raises(AcpProviderError, match="timed out") as exc_info:
                     await worker.generate(request)
+                assert exc_info.value.code is AcpErrorCode.TIMEOUT
+                assert exc_info.value.worker_disposition is AcpWorkerDisposition.CLOSED
                 with pytest.raises(ConfigurationError, match="closed or unusable"):
                     await worker.generate(request)
         await asyncio.sleep(0)
@@ -684,6 +853,47 @@ async def test_acp_permission_policy_selects_only_advertised_allow_once_option()
 
 
 @pytest.mark.asyncio
+async def test_acp_permission_observer_receives_redacted_decisions_and_ignores_failure() -> None:
+    events: list[AcpPermissionDecision] = []
+
+    async def observer(event: AcpPermissionDecision) -> None:
+        events.append(event)
+        raise RuntimeError("observer failure")
+
+    allow_once = type("Option", (), {"kind": "allow_once", "option_id": "secret-id"})()
+    callbacks = _ClientCallbacks(
+        AcpPermissionPolicy.ALLOW_ONCE,
+        observer,
+        observer_context="request-7",
+    )
+    response = await callbacks.request_permission(
+        [allow_once], "private-session-id", {"name": "secret-tool", "arguments": {"secret": True}}
+    )
+
+    assert response.outcome.outcome == "selected"
+    assert events == [
+        AcpPermissionDecision(
+            policy=AcpPermissionPolicy.ALLOW_ONCE,
+            outcome=AcpPermissionOutcome.SELECTED,
+            option_kind="allow_once",
+            observer_context="request-7",
+        )
+    ]
+    assert "secret-id" not in repr(events[0])
+    assert "secret-tool" not in repr(events[0])
+
+
+@pytest.mark.asyncio
+async def test_acp_permission_observer_self_cancellation_does_not_change_deny() -> None:
+    async def observer(_event: AcpPermissionDecision) -> None:
+        raise asyncio.CancelledError
+
+    callbacks = _ClientCallbacks(AcpPermissionPolicy.DENY, observer)
+    response = await callbacks.request_permission([], "session", object())
+    assert response.outcome.outcome == "cancelled"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("policy", "option_kind", "expected_outcome"),
     [
@@ -721,6 +931,35 @@ async def test_acp_client_applies_permission_policy_to_agent_request(
     assert permission_response["result"]["outcome"]["outcome"] == expected_outcome
     if expected_outcome == "selected":
         assert permission_response["result"]["outcome"]["optionId"] == "permission-once"
+
+
+@pytest.mark.asyncio
+async def test_acp_client_permission_observer_receives_context_for_real_agent_event(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_permission_agent.py"
+    decisions: list[AcpPermissionDecision] = []
+
+    async def observer(event: AcpPermissionDecision) -> None:
+        decisions.append(event)
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "trace.jsonl"),
+            "FAKE_ACP_PERMISSION_KIND": "allow_once",
+        },
+        permission_policy=AcpPermissionPolicy.ALLOW_ONCE,
+        permission_observer=observer,
+        permission_observer_context="request-42/runner-3",
+    ) as client:
+        await client.generate(
+            GenerationRequest("fake-agent", (Message("user", "Check permission."),))
+        )
+
+    assert len(decisions) == 1
+    assert decisions[0].outcome is AcpPermissionOutcome.SELECTED
+    assert decisions[0].option_kind == "allow_once"
+    assert decisions[0].observer_context == "request-42/runner-3"
 
 
 @pytest.mark.asyncio

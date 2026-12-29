@@ -24,8 +24,22 @@ for line in sys.stdin:
     trace(request)
     method = request.get("method")
     if method == "initialize":
+        if os.environ.get("FAKE_ACP_MALFORMED_RESPONSE") == "1":
+            send({"jsonrpc": "2.0", "id": request["id"], "result": {"invalid": True}})
+            sys.exit(0)
         send({"jsonrpc": "2.0", "id": request["id"], "result": {"protocolVersion": 1}})
     elif method == "session/new":
+        error_kind = os.environ.get("FAKE_ACP_SESSION_ERROR")
+        if error_kind:
+            code = -32000 if error_kind == "auth" else -32001
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": code, "message": "private agent detail"},
+                }
+            )
+            continue
         session_count += 1
         send(
             {

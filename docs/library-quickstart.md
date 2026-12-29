@@ -107,7 +107,7 @@ async with client:
 
 ACP profiles may set `mode`, `effort`, `router_model`, `permission_policy`, and an `env` mapping. `permission_policy` accepts `"deny"` (the default) or `"allow_once"`. The adapter checks each selected session value against the agent's options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
 
-Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value` and `display_name`. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Client-level ACP discovery uses a temporary process; worker-level discovery reuses the worker process and connection while opening an isolated session.
+Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value`, `display_name`, optional `description`, and optional group metadata. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Client-level ACP discovery uses a temporary process; worker-level discovery reuses the worker process and connection while opening an isolated session.
 
 ```python
 from unified_ai_client.providers import AcpClient, OpenAICompatibleClient, SIWCResponsesClient
@@ -128,7 +128,19 @@ async with SIWCResponsesClient(auth) as client:
     effort_candidates = await client.list_efforts()
 ```
 
-An empty/`None` ACP option set means the agent did not advertise that selector. `list_models()`, `list_modes()`, or `list_efforts()` raises `UnsupportedFeatureError` when that category is absent. A client created by `create_client(profile)` exposes the same `list_models()`, `list_efforts()`, and `list_modes()` methods through the `ProviderClient` protocol. The item types remain provider-specific as shown above; use the profile's `provider` value or `isinstance()` checks when the application needs fields such as `model_id` or `display_name`.
+In the compatibility projection, `None` means the agent did not report that category; an empty tuple can represent a reported selector with no choices. `list_models()`, `list_modes()`, or `list_efforts()` raises `UnsupportedFeatureError` only when the category is absent. A client created by `create_client(profile)` exposes the same `list_models()`, `list_efforts()`, and `list_modes()` methods through the `ProviderClient` protocol. The item types remain provider-specific as shown above; use the profile's `provider` value or `isinstance()` checks when the application needs fields such as `model_id` or `display_name`.
+
+`AcpDiscovery.models`, `.modes`, and `.efforts` keep their existing compatibility projection. `.selectors` adds detailed ACP metadata: category, source (`CONFIG_OPTION`, legacy mode/model, or router alias), ACP `config_id`, selector and choice descriptions, ordered choices, optional choice group IDs/names, reported current value, and availability. An `UNREPORTED` category differs from an advertised selector with an empty `options` tuple. Unknown config categories are retained. The adapter never treats the first choice as current. Existing constructors and list methods remain valid.
+
+```python
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    discovery = await client.discover()
+    for selector in discovery.selectors:
+        print(selector.category, selector.source, selector.config_id)
+        print(selector.availability, selector.current_value, selector.current_value_reported)
+        for choice in selector.options:
+            print(choice.value, choice.display_name, choice.description)
+```
 
 `create_client(profile)` is typed as the common `ProviderClient` surface. Narrow to a concrete adapter before using provider-specific methods such as `open_worker()` or `complete_text()`:
 
@@ -257,6 +269,29 @@ async with AcpClient(["agent-command", "acp"], cwd=".") as client:
 ```
 
 Each worker serializes operations. The application owns worker instances and any pool or lease policy. A timeout, cancellation, or ACP transport failure closes the worker because its connection may no longer be safe to reuse. Closing the parent `AcpClient` also closes every worker it created. Each worker operation still creates a fresh session; it does not preserve ACP conversation state.
+
+`AcpClient` accepts an optional async `permission_observer(event)` and optional string `permission_observer_context`. The observer receives one redacted `AcpPermissionDecision` after each permission policy decision, including its policy, `CANCELLED`/`SELECTED` outcome, selected option kind, and caller context. It does not receive tool name, arguments, option ID, session ID, or raw ACP payload. Observer errors and observer self-cancellation do not change the fail-closed permission response. The observer is awaited before ACP receives the response, so its latency counts toward the operation timeout; callbacks are observed in ACP dispatch order within an operation, with no ordering guarantee across workers. Omitting the observer keeps the existing default behavior.
+
+```python
+from unified_ai_client.providers import AcpClient, AcpPermissionDecision
+
+async def record_permission(event: AcpPermissionDecision) -> None:
+    await diagnostics.record(
+        context=event.observer_context,
+        policy=event.policy.value,
+        outcome=event.outcome.value,
+        option_kind=event.option_kind,
+    )
+
+client = AcpClient(
+    ["agent-command", "acp"],
+    cwd=".",
+    permission_observer=record_permission,
+    permission_observer_context="request-42/runner-3",
+)
+```
+
+ACP failures expose `AcpErrorCode` on `AcpProviderError`, `AcpAuthenticationError`, `AcpUnsupportedFeatureError`, or `AcpConfigurationError`. These remain subclasses of the existing generic exceptions, so existing catches continue to work. `AcpProviderError.worker_disposition` is `CLOSED` for transport/protocol/agent failures and `REUSABLE` is reported for a worker whose operation failed during local selector validation. Use the code for machine decisions rather than matching message text. `asyncio.CancelledError` remains cancellation and has no ACP error code. ACP error codes do not define HTTP status codes.
 
 ## Sign in with ChatGPT
 
@@ -393,5 +428,7 @@ Catch the public exceptions at the boundary appropriate for the application:
 | `StructuredOutputValidationError` | JSON output failed local schema validation after bounded attempts; includes `issues` and `attempts` |
 
 All above derive from `ClientError`. Error messages are designed to avoid exposing credential values or raw provider response bodies. Applications should still avoid logging prompts, outputs, or user account data unless their own privacy policy allows it.
+
+ACP-specific subclasses retain these catch relationships and add stable machine-readable fields: `AcpAuthenticationError.code`, and `.code` plus `.worker_disposition` on `AcpProviderError`, `AcpUnsupportedFeatureError`, and `AcpConfigurationError`. The codes include `AUTHENTICATION_REQUIRED`, `TIMEOUT`, `TRANSPORT_CLOSED`, `INVALID_RESPONSE`, `AGENT_REJECTED`, selector-specific unavailable codes, `SELECTION_UNCONFIRMED`, `CONFIGURATION_CONFLICT`, and `UNSUPPORTED_FEATURE`. `CLOSED` means an `AcpWorker` was closed or a per-call operation ended; `REUSABLE` means local selector validation failed before the connection was changed. A setter rejection or missing confirmation is `CLOSED`. Use generic parent catches or these ACP subclasses as needed; other providers keep their existing error contract.
 
 Client-owned HTTP and ACP resources are closed by `async with`. An injected `httpx.AsyncClient` stays owned by the caller. Applications should cancel a running request task when the user cancels work, then leave the client context so cleanup can complete. `aclose()` is available when a context manager does not fit the application's lifecycle.

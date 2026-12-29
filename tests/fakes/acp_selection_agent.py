@@ -28,10 +28,41 @@ options = [
         "id": "effort",
         "name": "Effort",
         "category": "thought_level",
+        "description": "Controls reasoning depth",
         "currentValue": "low",
-        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+        "options": [
+            {"value": "low", "name": "Low"},
+            {"value": "high", "name": "High", "description": "Detailed reasoning"},
+        ],
     },
 ]
+if os.environ.get("FAKE_ACP_EMPTY_UNKNOWN_CATEGORY") == "1":
+    options.append(
+        {
+            "type": "select",
+            "id": "custom-config-id",
+            "name": "Custom",
+            "category": "custom_category",
+            "currentValue": "custom-current",
+            "options": [],
+        }
+    )
+    options.append(
+        {
+            "type": "select",
+            "id": "grouped-config-id",
+            "name": "Grouped",
+            "category": "grouped_category",
+            "currentValue": "grouped-value",
+            "options": [
+                {
+                    "group": "group-id",
+                    "name": "Group name",
+                    "options": [{"value": "grouped-value", "name": "Grouped value"}],
+                }
+            ],
+        }
+    )
 trace_path = os.environ["FAKE_ACP_TRACE"]
 
 
@@ -59,9 +90,10 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": {"sessionUpdate": "current_mode_update", "currentModeId": params["modeId"]}}})
         send({"jsonrpc": "2.0", "id": request["id"], "result": {}})
     elif method == "session/set_config_option":
-        for option in options:
-            if option["id"] == params["configId"]:
-                option["currentValue"] = params["value"]
+        if params["value"] != os.environ.get("FAKE_ACP_IGNORE_CONFIG_VALUE"):
+            for option in options:
+                if option["id"] == params["configId"]:
+                    option["currentValue"] = params["value"]
         send({"jsonrpc": "2.0", "id": request["id"], "result": {"configOptions": options}})
     elif method == "session/prompt":
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "selected"}}}})

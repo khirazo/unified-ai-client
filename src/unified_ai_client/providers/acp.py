@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -16,6 +16,7 @@ from unified_ai_client.errors import (
     AuthenticationError,
     ConfigurationError,
     ProviderError,
+    StructuredOutputValidationError,
     UnsupportedFeatureError,
 )
 from unified_ai_client.models import (
@@ -34,8 +35,16 @@ from unified_ai_client.tool_calls import parse_application_tool_call
 class _ClientCallbacks:
     """Collect ACP text updates and apply the configured permission policy."""
 
-    def __init__(self, permission_policy: "AcpPermissionPolicy") -> None:
+    def __init__(
+        self,
+        permission_policy: "AcpPermissionPolicy",
+        permission_observer: "AcpPermissionObserver | None" = None,
+        *,
+        observer_context: str | None = None,
+    ) -> None:
         self.permission_policy = permission_policy
+        self.permission_observer = permission_observer
+        self.observer_context = observer_context
         self.text_parts: list[str] = []
         self.text_queue: asyncio.Queue[str] | None = None
         self.mode_updates: dict[str, str] = {}
@@ -71,6 +80,9 @@ class _ClientCallbacks:
         **kwargs: object,
     ) -> acp.RequestPermissionResponse:
         del session_id, tool_call, kwargs
+        response: acp.RequestPermissionResponse
+        selected_kind: str | None = None
+        selected_id: str | None = None
         if self.permission_policy is AcpPermissionPolicy.ALLOW_ONCE:
             for option in options:
                 if (
@@ -78,12 +90,42 @@ class _ClientCallbacks:
                     and isinstance(getattr(option, "option_id", None), str)
                     and option.option_id
                 ):
-                    return acp.RequestPermissionResponse.model_validate(
-                        {"outcome": {"outcome": "selected", "optionId": option.option_id}}
-                    )
-        return acp.RequestPermissionResponse.model_validate(
-            {"outcome": {"outcome": "cancelled"}}
-        )
+                    selected_kind = "allow_once"
+                    selected_id = option.option_id
+                    break
+        if selected_id is not None:
+            response = acp.RequestPermissionResponse.model_validate(
+                {"outcome": {"outcome": "selected", "optionId": selected_id}}
+            )
+            outcome = AcpPermissionOutcome.SELECTED
+        else:
+            response = acp.RequestPermissionResponse.model_validate(
+                {"outcome": {"outcome": "cancelled"}}
+            )
+            outcome = AcpPermissionOutcome.CANCELLED
+        if self.permission_observer is not None:
+            await self._observe_permission(
+                AcpPermissionDecision(
+                    policy=self.permission_policy,
+                    outcome=outcome,
+                    option_kind=selected_kind,
+                    observer_context=self.observer_context,
+                )
+            )
+        return response
+
+    async def _observe_permission(self, event: "AcpPermissionDecision") -> None:
+        if self.permission_observer is None:
+            return
+        try:
+            await self.permission_observer(event)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+        except Exception:
+            # Observability must never alter the policy response or expose callback details.
+            return
 
 
 class AcpPermissionPolicy(str, Enum):
@@ -93,12 +135,131 @@ class AcpPermissionPolicy(str, Enum):
     ALLOW_ONCE = "allow_once"
 
 
+class AcpPermissionOutcome(str, Enum):
+    """Outcome applied to one ACP permission request."""
+
+    CANCELLED = "cancelled"
+    SELECTED = "selected"
+
+
+@dataclass(frozen=True, slots=True)
+class AcpPermissionDecision:
+    """Redacted observation of an applied ACP permission policy decision."""
+
+    policy: AcpPermissionPolicy
+    outcome: AcpPermissionOutcome
+    option_kind: str | None = None
+    observer_context: str | None = None
+
+
+AcpPermissionObserver = Callable[[AcpPermissionDecision], Awaitable[None]]
+
+
+class AcpDiscoverySource(str, Enum):
+    """Source used for one ACP discovery selector."""
+
+    CONFIG_OPTION = "config_option"
+    LEGACY_MODE = "legacy_mode"
+    LEGACY_MODEL = "legacy_model"
+    ROUTER_MODEL = "router_model"
+    UNREPORTED = "unreported"
+
+
+class AcpCapabilityAvailability(str, Enum):
+    """Whether an ACP discovery category was reported and had a selector."""
+
+    AVAILABLE = "available"
+    UNSUPPORTED = "unsupported"
+    UNREPORTED = "unreported"
+
+
+class AcpErrorCode(str, Enum):
+    """Stable machine-readable ACP failure categories."""
+
+    AUTHENTICATION_REQUIRED = "authentication_required"
+    TIMEOUT = "timeout"
+    TRANSPORT_CLOSED = "transport_closed"
+    INVALID_RESPONSE = "invalid_response"
+    AGENT_REJECTED = "agent_rejected"
+    MODEL_UNAVAILABLE = "model_unavailable"
+    MODE_UNAVAILABLE = "mode_unavailable"
+    EFFORT_UNAVAILABLE = "effort_unavailable"
+    SELECTION_UNCONFIRMED = "selection_unconfirmed"
+    CONFIGURATION_CONFLICT = "configuration_conflict"
+    UNSUPPORTED_FEATURE = "unsupported_feature"
+    REFUSAL = "refusal"
+
+
+class AcpWorkerDisposition(str, Enum):
+    """Whether an ACP worker may be reused after an operation failure."""
+
+    REUSABLE = "reusable"
+    CLOSED = "closed"
+
+
+class AcpProviderError(ProviderError):
+    """ACP provider failure with a stable code and worker disposition."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: AcpErrorCode,
+        worker_disposition: AcpWorkerDisposition,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.worker_disposition = worker_disposition
+
+
+class AcpAuthenticationError(AuthenticationError):
+    """ACP authentication failure with a stable machine-readable code."""
+
+    code = AcpErrorCode.AUTHENTICATION_REQUIRED
+    worker_disposition = AcpWorkerDisposition.CLOSED
+
+
+class AcpUnsupportedFeatureError(UnsupportedFeatureError):
+    """ACP feature or selector is unavailable under a stable code."""
+
+    def __init__(self, message: str, *, code: AcpErrorCode) -> None:
+        super().__init__(message)
+        self.code = code
+        self.worker_disposition = AcpWorkerDisposition.REUSABLE
+
+
+class AcpConfigurationError(ConfigurationError):
+    """ACP request configuration conflict with a stable machine-readable code."""
+
+    def __init__(self, message: str, *, code: AcpErrorCode) -> None:
+        super().__init__(message)
+        self.code = code
+        self.worker_disposition = AcpWorkerDisposition.REUSABLE
+
+
 @dataclass(frozen=True, slots=True)
 class AcpOption:
     """One model, mode, or effort value advertised by an ACP agent."""
 
     value: str
     display_name: str
+    description: str | None = None
+    group_id: str | None = None
+    group_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AcpSelector:
+    """Detailed provider-neutral metadata for one ACP discovery category."""
+
+    category: str
+    source: AcpDiscoverySource
+    config_id: str | None
+    description: str | None
+    options: tuple[AcpOption, ...]
+    current_value: str | None
+    current_value_reported: bool
+    availability: AcpCapabilityAvailability
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +269,7 @@ class AcpDiscovery:
     models: tuple[AcpOption, ...] | None
     modes: tuple[AcpOption, ...] | None
     efforts: tuple[AcpOption, ...] | None
+    selectors: tuple[AcpSelector, ...] = ()
 
 
 class AcpClient:
@@ -123,6 +285,8 @@ class AcpClient:
         effort: str | None = None,
         router_model: str | None = None,
         permission_policy: AcpPermissionPolicy = AcpPermissionPolicy.DENY,
+        permission_observer: AcpPermissionObserver | None = None,
+        permission_observer_context: str | None = None,
         timeout_seconds: float = 300.0,
         json_schema_max_retries: int = 2,
     ) -> None:
@@ -146,6 +310,10 @@ class AcpClient:
                 raise ConfigurationError(f"{name} must be a non-empty string or None.")
         if not isinstance(permission_policy, AcpPermissionPolicy):
             raise ConfigurationError("permission_policy must be an AcpPermissionPolicy value.")
+        if permission_observer is not None and not callable(permission_observer):
+            raise ConfigurationError("permission_observer must be an async callable or None.")
+        if permission_observer_context is not None and not isinstance(permission_observer_context, str):
+            raise ConfigurationError("permission_observer_context must be a string or None.")
 
         self._command = tuple(command)
         self._cwd = workspace
@@ -154,6 +322,8 @@ class AcpClient:
         self._effort = effort
         self._router_model = router_model
         self._permission_policy = permission_policy
+        self._permission_observer = permission_observer
+        self._permission_observer_context = permission_observer_context
         self._timeout_seconds = timeout_seconds
         self._json_schema_max_retries = json_schema_max_retries
         self._closed = False
@@ -161,6 +331,13 @@ class AcpClient:
 
     def __repr__(self) -> str:
         return f"AcpClient(command={self._command[0]!r}, cwd={str(self._cwd)!r})"
+
+    def _new_callbacks(self) -> _ClientCallbacks:
+        return _ClientCallbacks(
+            self._permission_policy,
+            self._permission_observer,
+            observer_context=self._permission_observer_context,
+        )
 
     async def __aenter__(self) -> "AcpClient":
         self._ensure_open()
@@ -184,7 +361,7 @@ class AcpClient:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
                     connection = acp.connect_to_agent(
-                        _ClientCallbacks(self._permission_policy), writer, reader
+                        self._new_callbacks(), writer, reader
                     )
                     try:
                         await connection.initialize(
@@ -200,33 +377,53 @@ class AcpClient:
                     finally:
                         await connection.close()
         except TimeoutError as error:
-            raise ProviderError("The ACP discovery request timed out.") from error
+            raise _acp_provider_error(
+                "The ACP discovery request timed out.", AcpErrorCode.TIMEOUT
+            ) from error
         except acp.RequestError as error:
             if error.code == acp.RequestError.auth_required().code:
-                raise AuthenticationError("The ACP agent requires authentication.") from error
-            raise ProviderError("The ACP agent rejected the discovery request.") from error
-        except (OSError, RuntimeError) as error:
-            raise ProviderError("Could not communicate with the ACP agent.") from error
+                raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+            raise _acp_provider_error(
+                "The ACP agent rejected the discovery request.", AcpErrorCode.AGENT_REJECTED
+            ) from None
+        except (OSError, EOFError) as error:
+            raise _acp_provider_error(
+                "Could not communicate with the ACP agent.", AcpErrorCode.TRANSPORT_CLOSED
+            ) from error
+        except ConfigurationError:
+            raise
+        except (RuntimeError, ValueError):
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid discovery response.", AcpErrorCode.INVALID_RESPONSE
+            ) from None
 
     async def list_models(self) -> tuple[AcpOption, ...]:
         """List selectable models advertised by the ACP agent."""
         options = (await self.discover()).models
         if options is None:
-            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
+            raise AcpUnsupportedFeatureError(
+                "The ACP agent does not advertise selectable models.",
+                code=AcpErrorCode.MODEL_UNAVAILABLE,
+            )
         return options
 
     async def list_modes(self) -> tuple[AcpOption, ...]:
         """List selectable modes advertised by the ACP agent."""
         options = (await self.discover()).modes
         if options is None:
-            raise UnsupportedFeatureError("The ACP agent does not advertise session modes.")
+            raise AcpUnsupportedFeatureError(
+                "The ACP agent does not advertise session modes.", code=AcpErrorCode.MODE_UNAVAILABLE
+            )
         return options
 
     async def list_efforts(self) -> tuple[AcpOption, ...]:
         """List thought-level choices advertised by the ACP agent."""
         options = (await self.discover()).efforts
         if options is None:
-            raise UnsupportedFeatureError("The ACP agent does not advertise effort options.")
+            raise AcpUnsupportedFeatureError(
+                "The ACP agent does not advertise effort options.",
+                code=AcpErrorCode.EFFORT_UNAVAILABLE,
+            )
         return options
 
     def open_worker(self) -> "AcpWorker":
@@ -244,13 +441,31 @@ class AcpClient:
             async with asyncio.timeout(self._timeout_seconds):
                 return await self._generate_request(request)
         except TimeoutError as error:
-            raise ProviderError("The ACP request timed out.") from error
+            raise _acp_provider_error("The ACP request timed out.", AcpErrorCode.TIMEOUT) from error
         except acp.RequestError as error:
             if error.code == acp.RequestError.auth_required().code:
-                raise AuthenticationError("The ACP agent requires authentication.") from error
-            raise ProviderError("The ACP agent rejected the request.") from error
-        except (OSError, RuntimeError) as error:
-            raise ProviderError("Could not communicate with the ACP agent.") from error
+                raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+            raise _acp_provider_error(
+                "The ACP agent rejected the request.", AcpErrorCode.AGENT_REJECTED
+            ) from None
+        except AcpProviderError:
+            raise
+        except StructuredOutputValidationError:
+            raise
+        except ProviderError:
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid response.", AcpErrorCode.INVALID_RESPONSE
+            ) from None
+        except (OSError, EOFError) as error:
+            raise _acp_provider_error(
+                "Could not communicate with the ACP agent.", AcpErrorCode.TRANSPORT_CLOSED
+            ) from error
+        except ConfigurationError:
+            raise
+        except (RuntimeError, ValueError):
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid response.", AcpErrorCode.INVALID_RESPONSE
+            ) from None
 
     async def stream(
         self,
@@ -260,17 +475,21 @@ class AcpClient:
         self._ensure_open()
         self._ensure_request_supported(request)
         if request.json_schema is not None:
-            raise UnsupportedFeatureError(
-                "JSON Schema-constrained ACP requests are not supported in streaming mode."
+            raise AcpUnsupportedFeatureError(
+                "JSON Schema-constrained ACP requests are not supported in streaming mode.",
+                code=AcpErrorCode.UNSUPPORTED_FEATURE,
             )
         if request.tools or any(
             message.role == "tool" or message.tool_calls for message in request.messages
         ):
-            raise UnsupportedFeatureError("ACP application tool calls are not supported in streaming mode.")
+            raise AcpUnsupportedFeatureError(
+                "ACP application tool calls are not supported in streaming mode.",
+                code=AcpErrorCode.UNSUPPORTED_FEATURE,
+            )
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
-                    callbacks = _ClientCallbacks(self._permission_policy)
+                    callbacks = self._new_callbacks()
                     connection = acp.connect_to_agent(callbacks, writer, reader)
                     prompt_task: asyncio.Task[acp.PromptResponse] | None = None
                     queue_task: asyncio.Task[str] | None = None
@@ -331,17 +550,35 @@ class AcpClient:
                                 await prompt_task
                         await connection.close()
         except TimeoutError as error:
-            raise ProviderError("The ACP stream timed out.") from error
+            raise _acp_provider_error("The ACP stream timed out.", AcpErrorCode.TIMEOUT) from error
         except acp.RequestError as error:
             if error.code == acp.RequestError.auth_required().code:
-                raise AuthenticationError("The ACP agent requires authentication.") from error
-            raise ProviderError("The ACP agent rejected the request.") from error
-        except (OSError, RuntimeError) as error:
-            raise ProviderError("Could not communicate with the ACP agent.") from error
+                raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+            raise _acp_provider_error(
+                "The ACP agent rejected the request.", AcpErrorCode.AGENT_REJECTED
+            ) from None
+        except AcpProviderError:
+            raise
+        except StructuredOutputValidationError:
+            raise
+        except ProviderError:
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid stream response.", AcpErrorCode.INVALID_RESPONSE
+            ) from None
+        except (OSError, EOFError) as error:
+            raise _acp_provider_error(
+                "Could not communicate with the ACP agent.", AcpErrorCode.TRANSPORT_CLOSED
+            ) from error
+        except ConfigurationError:
+            raise
+        except (RuntimeError, ValueError):
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid stream response.", AcpErrorCode.INVALID_RESPONSE
+            ) from None
 
     async def _generate_request(self, request: GenerationRequest) -> GenerationResponse:
         async with self._agent_transport() as (reader, writer):
-            callbacks = _ClientCallbacks(self._permission_policy)
+            callbacks = self._new_callbacks()
             connection = acp.connect_to_agent(callbacks, writer, reader)
             try:
                 await connection.initialize(
@@ -411,7 +648,10 @@ class AcpClient:
                     if job is not None:
                         ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
                         if ready != b"UNIFIED_AI_CLIENT_WINDOWS_JOB_READY\n":
-                            raise ProviderError("Could not initialize Windows ACP process cleanup.")
+                            raise _acp_provider_error(
+                                "Could not initialize Windows ACP process cleanup.",
+                                AcpErrorCode.INVALID_RESPONSE,
+                            )
                     yield reader, writer
                 finally:
                     reader_drain = asyncio.create_task(reader.read())
@@ -441,12 +681,18 @@ class AcpClient:
             else:
                 state = session.modes
                 if state is None or self._mode not in {item.id for item in state.available_modes}:
-                    raise UnsupportedFeatureError("The requested ACP mode is unavailable.")
+                    raise AcpUnsupportedFeatureError(
+                        "The requested ACP mode is unavailable.", code=AcpErrorCode.MODE_UNAVAILABLE
+                    )
                 if self._mode != state.current_mode_id:
                     await connection.set_session_mode(self._mode, session.session_id)
                     await asyncio.sleep(0)
                     if callbacks.mode_updates.get(session.session_id) != self._mode:
-                        raise ProviderError("The ACP agent did not confirm the requested mode.")
+                        raise _acp_provider_error(
+                            "The ACP agent did not confirm the requested mode.",
+                            AcpErrorCode.SELECTION_UNCONFIRMED,
+                            AcpWorkerDisposition.CLOSED,
+                        )
                     config_options = callbacks.config_updates.get(session.session_id, config_options)
 
         model_selector = _find_config_selector(config_options, "model")
@@ -454,9 +700,15 @@ class AcpClient:
         has_model_selector = model_selector is not None or model_state is not None
         if self._router_model is not None:
             if has_model_selector:
-                raise ConfigurationError("router_model conflicts with an advertised model selector.")
+                raise AcpConfigurationError(
+                    "router_model conflicts with an advertised model selector.",
+                    code=AcpErrorCode.CONFIGURATION_CONFLICT,
+                )
             if request.model != self._router_model:
-                raise UnsupportedFeatureError("The requested model does not match router_model.")
+                raise AcpUnsupportedFeatureError(
+                    "The requested model does not match router_model.",
+                    code=AcpErrorCode.MODEL_UNAVAILABLE,
+                )
         elif model_selector is not None:
             config_options = await _set_config_option(
                 connection, session.session_id, config_options, "model", request.model
@@ -464,12 +716,18 @@ class AcpClient:
         elif model_state is not None:
             await self._select_model(connection, session, request.model)
         else:
-            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
+            raise AcpUnsupportedFeatureError(
+                "The ACP agent does not advertise selectable models.",
+                code=AcpErrorCode.MODEL_UNAVAILABLE,
+            )
 
         effort = request.effort if request.effort is not None else self._effort
         if effort is not None:
             if _find_config_selector(config_options, "thought_level") is None:
-                raise UnsupportedFeatureError("The ACP agent does not advertise effort options.")
+                raise AcpUnsupportedFeatureError(
+                    "The ACP agent does not advertise effort options.",
+                    code=AcpErrorCode.EFFORT_UNAVAILABLE,
+                )
             await _set_config_option(
                 connection, session.session_id, config_options, "thought_level", effort
             )
@@ -482,13 +740,19 @@ class AcpClient:
     ) -> None:
         model_state = session.models
         if model_state is None:
-            raise UnsupportedFeatureError("The ACP agent does not advertise selectable models.")
+            raise AcpUnsupportedFeatureError(
+                "The ACP agent does not advertise selectable models.",
+                code=AcpErrorCode.MODEL_UNAVAILABLE,
+            )
         current_model = model_state.current_model_id
         available_ids = {available_model.model_id for available_model in model_state.available_models}
         if model == current_model:
             return
         if model not in available_ids:
-            raise UnsupportedFeatureError("The requested model is unavailable from the ACP agent.")
+            raise AcpUnsupportedFeatureError(
+                "The requested model is unavailable from the ACP agent.",
+                code=AcpErrorCode.MODEL_UNAVAILABLE,
+            )
         await connection.set_session_model(session.session_id, model)
 
     def _ensure_open(self) -> None:
@@ -498,8 +762,9 @@ class AcpClient:
     @staticmethod
     def _ensure_request_supported(request: GenerationRequest) -> None:
         if request.temperature is not None or request.max_tokens is not None or request.stop is not None:
-            raise UnsupportedFeatureError(
-                "The ACP adapter does not support OpenAI-compatible request controls."
+            raise AcpUnsupportedFeatureError(
+                "The ACP adapter does not support OpenAI-compatible request controls.",
+                code=AcpErrorCode.UNSUPPORTED_FEATURE,
             )
 
 
@@ -530,7 +795,7 @@ class AcpWorker:
         try:
             reader, writer = await transport.__aenter__()
             self._transport = transport
-            callbacks = _ClientCallbacks(self._client._permission_policy)
+            callbacks = self._client._new_callbacks()
             connection = acp.connect_to_agent(callbacks, writer, reader)
             await connection.initialize(
                 protocol_version=1,
@@ -545,13 +810,30 @@ class AcpWorker:
             self._client._workers.discard(self)
             await self._close_transport()
             if error.code == acp.RequestError.auth_required().code:
-                raise AuthenticationError("The ACP agent requires authentication.") from error
-            raise ProviderError("The ACP agent rejected worker initialization.") from error
-        except (OSError, RuntimeError) as error:
+                raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+            raise _acp_provider_error(
+                "The ACP agent rejected worker initialization.",
+                AcpErrorCode.AGENT_REJECTED,
+                AcpWorkerDisposition.CLOSED,
+            ) from None
+        except (OSError, EOFError) as error:
             self._closed = True
             self._client._workers.discard(self)
             await self._close_transport()
-            raise ProviderError("Could not initialize the ACP worker.") from error
+            raise _acp_provider_error(
+                "Could not initialize the ACP worker.",
+                AcpErrorCode.TRANSPORT_CLOSED,
+                AcpWorkerDisposition.CLOSED,
+            ) from error
+        except (RuntimeError, ValueError) as error:
+            self._closed = True
+            self._client._workers.discard(self)
+            await self._close_transport()
+            raise _acp_provider_error(
+                "The ACP agent returned an invalid initialization response.",
+                AcpErrorCode.INVALID_RESPONSE,
+                AcpWorkerDisposition.CLOSED,
+            ) from error
         except BaseException:
             self._closed = True
             self._client._workers.discard(self)
@@ -598,17 +880,36 @@ class AcpWorker:
                     return _discovery_from_session(self._client, session)
             except TimeoutError as error:
                 await self._mark_unusable()
-                raise ProviderError(
-                    "The ACP worker discovery request timed out and the worker was closed."
+                raise _acp_provider_error(
+                    "The ACP worker discovery request timed out and the worker was closed.",
+                    AcpErrorCode.TIMEOUT,
+                    AcpWorkerDisposition.CLOSED,
                 ) from error
             except acp.RequestError as error:
                 await self._mark_unusable()
                 if error.code == acp.RequestError.auth_required().code:
-                    raise AuthenticationError("The ACP agent requires authentication.") from error
-                raise ProviderError("The ACP agent rejected the worker discovery request.") from error
-            except (OSError, RuntimeError) as error:
+                    raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+                raise _acp_provider_error(
+                    "The ACP agent rejected the worker discovery request.",
+                    AcpErrorCode.AGENT_REJECTED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from None
+            except (OSError, EOFError) as error:
                 await self._mark_unusable()
-                raise ProviderError("Could not communicate with the ACP worker.") from error
+                raise _acp_provider_error(
+                    "Could not communicate with the ACP worker.",
+                    AcpErrorCode.TRANSPORT_CLOSED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
+            except ConfigurationError:
+                raise
+            except (RuntimeError, ValueError) as error:
+                await self._mark_unusable()
+                raise _acp_provider_error(
+                    "The ACP worker received an invalid response.",
+                    AcpErrorCode.INVALID_RESPONSE,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
             except asyncio.CancelledError:
                 await self._mark_unusable()
                 raise
@@ -623,18 +924,52 @@ class AcpWorker:
                     return await self._generate_session(request)
             except TimeoutError as error:
                 await self._mark_unusable()
-                raise ProviderError("The ACP worker request timed out and the worker was closed.") from error
+                raise _acp_provider_error(
+                    "The ACP worker request timed out and the worker was closed.",
+                    AcpErrorCode.TIMEOUT,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
             except acp.RequestError as error:
                 await self._mark_unusable()
                 if error.code == acp.RequestError.auth_required().code:
-                    raise AuthenticationError("The ACP agent requires authentication.") from error
-                raise ProviderError("The ACP agent rejected the worker request.") from error
-            except (OSError, RuntimeError) as error:
+                    raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+                raise _acp_provider_error(
+                    "The ACP agent rejected the worker request.",
+                    AcpErrorCode.AGENT_REJECTED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from None
+            except (OSError, EOFError) as error:
                 await self._mark_unusable()
-                raise ProviderError("Could not communicate with the ACP worker.") from error
-            except ProviderError:
+                raise _acp_provider_error(
+                    "Could not communicate with the ACP worker.",
+                    AcpErrorCode.TRANSPORT_CLOSED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
+            except ConfigurationError:
+                raise
+            except (RuntimeError, ValueError) as error:
+                await self._mark_unusable()
+                raise _acp_provider_error(
+                    "The ACP worker received an invalid response.",
+                    AcpErrorCode.INVALID_RESPONSE,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
+            except AcpProviderError:
                 await self._mark_unusable()
                 raise
+            except AuthenticationError:
+                await self._mark_unusable()
+                raise
+            except StructuredOutputValidationError:
+                await self._mark_unusable()
+                raise
+            except ProviderError as error:
+                await self._mark_unusable()
+                raise _acp_provider_error(
+                    "The ACP agent returned an invalid response.",
+                    AcpErrorCode.INVALID_RESPONSE,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
             except asyncio.CancelledError:
                 await self._mark_unusable()
                 raise
@@ -646,19 +981,24 @@ class AcpWorker:
         self._ensure_open()
         self._client._ensure_request_supported(request)
         if request.json_schema is not None:
-            raise UnsupportedFeatureError(
-                "JSON Schema-constrained ACP requests are not supported in streaming mode."
+            raise AcpUnsupportedFeatureError(
+                "JSON Schema-constrained ACP requests are not supported in streaming mode.",
+                code=AcpErrorCode.UNSUPPORTED_FEATURE,
             )
         if request.tools or any(
             message.role == "tool" or message.tool_calls for message in request.messages
         ):
-            raise UnsupportedFeatureError("ACP application tool calls are not supported in streaming mode.")
+            raise AcpUnsupportedFeatureError(
+                "ACP application tool calls are not supported in streaming mode.",
+                code=AcpErrorCode.UNSUPPORTED_FEATURE,
+            )
         async with self._operation_lock():
             connection = self._require_connection()
             callbacks = self._require_callbacks()
             prompt_task: asyncio.Task[acp.PromptResponse] | None = None
             queue_task: asyncio.Task[str] | None = None
             completed = False
+            reusable_validation_failure = False
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
                     session = await _owned_new_session(connection, self._client._cwd)
@@ -695,18 +1035,51 @@ class AcpWorker:
                             break
             except TimeoutError as error:
                 await _cancel_and_consume_tasks(queue_task, prompt_task)
-                raise ProviderError("The ACP worker stream timed out and the worker was closed.") from error
+                raise _acp_provider_error(
+                    "The ACP worker stream timed out and the worker was closed.",
+                    AcpErrorCode.TIMEOUT,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
             except acp.RequestError as error:
                 await _cancel_and_consume_tasks(queue_task, prompt_task)
                 if error.code == acp.RequestError.auth_required().code:
-                    raise AuthenticationError("The ACP agent requires authentication.") from error
-                raise ProviderError("The ACP agent rejected the worker stream request.") from error
-            except (OSError, RuntimeError) as error:
-                await _cancel_and_consume_tasks(queue_task, prompt_task)
-                raise ProviderError("Could not communicate with the ACP worker.") from error
-            except ProviderError:
+                    raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+                raise _acp_provider_error(
+                    "The ACP agent rejected the worker stream request.",
+                    AcpErrorCode.AGENT_REJECTED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from None
+            except (AcpUnsupportedFeatureError, AcpConfigurationError):
+                reusable_validation_failure = True
                 await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise
+            except (OSError, EOFError) as error:
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
+                raise _acp_provider_error(
+                    "Could not communicate with the ACP worker.",
+                    AcpErrorCode.TRANSPORT_CLOSED,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
+            except (RuntimeError, ValueError) as error:
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
+                raise _acp_provider_error(
+                    "The ACP worker received an invalid stream response.",
+                    AcpErrorCode.INVALID_RESPONSE,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
+            except AcpProviderError:
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
+                raise
+            except StructuredOutputValidationError:
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
+                raise
+            except ProviderError as error:
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
+                raise _acp_provider_error(
+                    "The ACP agent returned an invalid stream response.",
+                    AcpErrorCode.INVALID_RESPONSE,
+                    AcpWorkerDisposition.CLOSED,
+                ) from error
             except asyncio.CancelledError:
                 await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise
@@ -714,7 +1087,7 @@ class AcpWorker:
                 async def cleanup_stream() -> None:
                     callbacks.text_queue = None
                     await _cancel_and_consume_tasks(queue_task, prompt_task)
-                    if not completed:
+                    if not completed and not reusable_validation_failure:
                         await self._mark_unusable()
 
                 await _finish_cleanup(cleanup_stream())
@@ -801,8 +1174,9 @@ def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) 
         models = model_config
     if client._router_model is not None:
         if models is not None:
-            raise UnsupportedFeatureError(
-                "router_model conflicts with an advertised ACP model selector."
+            raise AcpConfigurationError(
+                "router_model conflicts with an advertised ACP model selector.",
+                code=AcpErrorCode.CONFIGURATION_CONFLICT,
             )
         models = (AcpOption(client._router_model, "Configured router model"),)
     modes = None
@@ -812,7 +1186,120 @@ def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) 
     config_modes = _config_options(session.config_options, "mode")
     if config_modes is not None:
         modes = config_modes
-    return AcpDiscovery(models, modes, efforts)
+    selectors: list[AcpSelector] = []
+    seen_categories: set[str] = set()
+    config_categories = {"model", "mode", "thought_level"}
+    config_options = session.config_options
+    for category in ("model", "mode", "thought_level"):
+        config_selector = _find_config_selector(config_options, category)
+        legacy_selector: object | None = None
+        legacy_source = AcpDiscoverySource.UNREPORTED
+        legacy_current: str | None = None
+        if category == "model" and session.models is not None:
+            legacy_selector = session.models
+            legacy_source = AcpDiscoverySource.LEGACY_MODEL
+            current = getattr(session.models, "current_model_id", None)
+            legacy_current = current if isinstance(current, str) else None
+        elif category == "mode" and session.modes is not None:
+            legacy_selector = session.modes
+            legacy_source = AcpDiscoverySource.LEGACY_MODE
+            current = getattr(session.modes, "current_mode_id", None)
+            legacy_current = current if isinstance(current, str) else None
+
+        if config_selector is not None:
+            options = _config_selector_options(config_selector)
+            current = getattr(config_selector, "current_value", None)
+            current_reported = _field_was_reported(config_selector, "current_value")
+            selectors.append(
+                AcpSelector(
+                    category=category,
+                    source=AcpDiscoverySource.CONFIG_OPTION,
+                    config_id=_optional_string(getattr(config_selector, "id", None)),
+                    description=_optional_string(getattr(config_selector, "description", None)),
+                    options=options,
+                    current_value=current if isinstance(current, str) else None,
+                    current_value_reported=current_reported,
+                    availability=AcpCapabilityAvailability.AVAILABLE,
+                )
+            )
+        elif legacy_selector is not None:
+            if category == "model":
+                options = tuple(
+                    _option_from_wire(item.model_id, item.name, getattr(item, "description", None))
+                    for item in legacy_selector.available_models
+                )
+            elif category == "mode":
+                options = tuple(
+                    _option_from_wire(item.id, item.name, getattr(item, "description", None))
+                    for item in legacy_selector.available_modes
+                )
+            else:
+                options = ()
+            selectors.append(
+                AcpSelector(
+                    category=category,
+                    source=legacy_source,
+                    config_id=None,
+                    description=_optional_string(getattr(legacy_selector, "description", None)),
+                    options=options,
+                    current_value=legacy_current,
+                    current_value_reported=(
+                        _field_was_reported(legacy_selector, "current_model_id")
+                        if category == "model"
+                        else _field_was_reported(legacy_selector, "current_mode_id")
+                    ),
+                    availability=AcpCapabilityAvailability.AVAILABLE,
+                )
+            )
+        elif category == "model" and client._router_model is not None:
+            selectors.append(
+                AcpSelector(
+                    category=category,
+                    source=AcpDiscoverySource.ROUTER_MODEL,
+                    config_id=None,
+                    description=None,
+                    options=(AcpOption(client._router_model, "Configured router model"),),
+                    current_value=client._router_model,
+                    current_value_reported=True,
+                    availability=AcpCapabilityAvailability.AVAILABLE,
+                )
+            )
+        else:
+            selectors.append(
+                AcpSelector(
+                    category=category,
+                    source=AcpDiscoverySource.UNREPORTED,
+                    config_id=None,
+                    description=None,
+                    options=(),
+                    current_value=None,
+                    current_value_reported=False,
+                    availability=AcpCapabilityAvailability.UNREPORTED,
+                )
+            )
+        seen_categories.add(category)
+
+    if isinstance(config_options, list):
+        for item in config_options:
+            selector = getattr(item, "root", item)
+            category = getattr(selector, "category", None)
+            if not isinstance(category, str) or category in seen_categories or category in config_categories:
+                continue
+            current = getattr(selector, "current_value", None)
+            selectors.append(
+                AcpSelector(
+                    category=category,
+                    source=AcpDiscoverySource.CONFIG_OPTION,
+                    config_id=_optional_string(getattr(selector, "id", None)),
+                    description=_optional_string(getattr(selector, "description", None)),
+                    options=_config_selector_options(selector),
+                    current_value=current if isinstance(current, str) else None,
+                    current_value_reported=_field_was_reported(selector, "current_value"),
+                    availability=AcpCapabilityAvailability.AVAILABLE,
+                )
+            )
+            seen_categories.add(category)
+    return AcpDiscovery(models, modes, efforts, tuple(selectors))
 
 
 async def _owned_prompt(
@@ -906,7 +1393,9 @@ def _initial_prompt(request: GenerationRequest) -> str:
         encoded_tools = json.dumps(tool_payload, ensure_ascii=True, allow_nan=False)
         encoded_history = json.dumps(history, ensure_ascii=True, allow_nan=False)
         if len(encoded_tools.encode("utf-8")) + len(encoded_history.encode("utf-8")) > 1024 * 1024:
-            raise ConfigurationError("ACP tool prompt exceeds the 1 MiB limit.")
+            raise AcpConfigurationError(
+                "ACP tool prompt exceeds the 1 MiB limit.", code=AcpErrorCode.CONFIGURATION_CONFLICT
+            )
         encoded_tools = encoded_tools.replace("<", "\\u003c").replace(">", "\\u003e")
         encoded_history = encoded_history.replace("<", "\\u003c").replace(">", "\\u003e")
         if request.tool_choice == "auto":
@@ -934,24 +1423,75 @@ def _initial_prompt(request: GenerationRequest) -> str:
 
 
 def _config_options(options: object, category: str) -> tuple[AcpOption, ...] | None:
-    if not isinstance(options, list):
-        return None
-    for item in options:
-        selector = getattr(item, "root", item)
-        if getattr(selector, "category", None) != category:
-            continue
-        result: list[AcpOption] = []
-        for choice in getattr(selector, "options", ()):
-            choices = (choice,) if isinstance(getattr(choice, "value", None), str) else getattr(
-                choice, "options", ()
-            )
-            for value in choices:
-                option_value = getattr(value, "value", None)
-                display_name = getattr(value, "name", None)
-                if isinstance(option_value, str) and isinstance(display_name, str):
-                    result.append(AcpOption(option_value, display_name))
-        return tuple(result)
-    return None
+    selector = _find_config_selector(options, category)
+    return _config_selector_options(selector) if selector is not None else None
+
+
+def _config_selector_options(selector: object) -> tuple[AcpOption, ...]:
+    result: list[AcpOption] = []
+    for choice in getattr(selector, "options", ()):
+        is_direct_choice = isinstance(getattr(choice, "value", None), str)
+        choices = (choice,) if is_direct_choice else getattr(choice, "options", ())
+        group_id = None if is_direct_choice else _optional_string(getattr(choice, "group", None))
+        group_name = None if is_direct_choice else _optional_string(getattr(choice, "name", None))
+        for value in choices:
+            option_value = getattr(value, "value", None)
+            display_name = getattr(value, "name", None)
+            if isinstance(option_value, str) and isinstance(display_name, str):
+                result.append(
+                    _option_from_wire(
+                        option_value,
+                        display_name,
+                        getattr(value, "description", None),
+                        group_id=group_id,
+                        group_name=group_name,
+                    )
+                )
+    return tuple(result)
+
+
+def _option_from_wire(
+    value: str,
+    display_name: str,
+    description: object,
+    *,
+    group_id: str | None = None,
+    group_name: str | None = None,
+) -> AcpOption:
+    return AcpOption(
+        value,
+        display_name,
+        description if isinstance(description, str) else None,
+        group_id,
+        group_name,
+    )
+
+
+def _optional_string(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _field_was_reported(model: object, field_name: str) -> bool:
+    fields_set = getattr(model, "model_fields_set", None)
+    if isinstance(fields_set, set):
+        return field_name in fields_set
+    return getattr(model, field_name, None) is not None
+
+
+def _selector_error_code(category: str) -> AcpErrorCode:
+    return {
+        "model": AcpErrorCode.MODEL_UNAVAILABLE,
+        "mode": AcpErrorCode.MODE_UNAVAILABLE,
+        "thought_level": AcpErrorCode.EFFORT_UNAVAILABLE,
+    }.get(category, AcpErrorCode.UNSUPPORTED_FEATURE)
+
+
+def _acp_provider_error(
+    message: str,
+    code: AcpErrorCode,
+    worker_disposition: AcpWorkerDisposition = AcpWorkerDisposition.CLOSED,
+) -> AcpProviderError:
+    return AcpProviderError(message, code=code, worker_disposition=worker_disposition)
 
 
 def _find_config_selector(options: object, category: str) -> object | None:
@@ -974,19 +1514,42 @@ async def _set_config_option(
     selector = _find_config_selector(options, category)
     available = _config_options(options, category)
     if selector is None or available is None or value not in {item.value for item in available}:
-        raise UnsupportedFeatureError(f"The requested ACP {category} is unavailable.")
+        raise AcpUnsupportedFeatureError(
+            f"The requested ACP {category} is unavailable.", code=_selector_error_code(category)
+        )
     if getattr(selector, "current_value", None) == value:
         return list(options) if isinstance(options, list) else []
     config_id = getattr(selector, "id", None)
     if not isinstance(config_id, str) or not config_id:
-        raise ProviderError("The ACP agent advertised an invalid configuration option.")
-    result = await connection.set_config_option(config_id, session_id, value)
+        raise _acp_provider_error(
+            "The ACP agent advertised an invalid configuration option.",
+            AcpErrorCode.INVALID_RESPONSE,
+            AcpWorkerDisposition.CLOSED,
+        )
+    try:
+        result = await connection.set_config_option(config_id, session_id, value)
+    except acp.RequestError as error:
+        if error.code == acp.RequestError.auth_required().code:
+            raise AcpAuthenticationError("The ACP agent requires authentication.") from None
+        raise _acp_provider_error(
+            "The ACP agent did not confirm the requested configuration option.",
+            AcpErrorCode.SELECTION_UNCONFIRMED,
+            AcpWorkerDisposition.CLOSED,
+        ) from None
     updated_options = getattr(result, "config_options", None)
     if not isinstance(updated_options, list):
-        raise ProviderError("The ACP agent did not return updated configuration options.")
+        raise _acp_provider_error(
+            "The ACP agent did not return updated configuration options.",
+            AcpErrorCode.SELECTION_UNCONFIRMED,
+            AcpWorkerDisposition.CLOSED,
+        )
     selected = _find_config_selector(updated_options, category)
     if getattr(selected, "current_value", None) != value:
-        raise ProviderError(f"The ACP agent did not confirm the requested {category}.")
+        raise _acp_provider_error(
+            f"The ACP agent did not confirm the requested {category}.",
+            AcpErrorCode.SELECTION_UNCONFIRMED,
+            AcpWorkerDisposition.CLOSED,
+        )
     return updated_options
 
 
@@ -1001,5 +1564,8 @@ def _response_fields(
     if tool_call is None:
         return {"text": text, "finish_reason": finish_reason}
     if request.tool_choice == "none":
-        raise ProviderError("The ACP agent returned a tool call when tool_choice was 'none'.")
+        raise _acp_provider_error(
+            "The ACP agent returned a tool call when tool_choice was 'none'.",
+            AcpErrorCode.INVALID_RESPONSE,
+        )
     return {"text": "", "finish_reason": "tool_calls", "tool_calls": (tool_call,)}
