@@ -98,3 +98,10 @@ uv run --locked -- ruff check .
 ```
 
 パッケージの公開は通常の開発コマンドに含まれず、別途手動で扱います。[LICENSE](LICENSE)を参照してください。
+## 謝辞
+
+Unified AI ClientのACP機能は、ACPBoxから続く開発経緯を引き継いでいます。ACP実装の一部はACPBox由来のコードを改変したもので、MITライセンスの下でこのリポジトリに残っています。旧gateway実装は削除済みです。
+
+ACPBoxはACPエージェントが報告するツール活動をACP updateとして扱っていましたが、クライアントが渡したツール定義に基づいてクライアント側のツールを呼び出す機能はありませんでした。クライアント側ツール呼び出しはUnified AI Clientで追加し、プロンプトで表現する方式は[Hermes AgentのACP連携（リビジョン `90f5ed2c426c6eb41f8975d243e4f697033ee760`）](https://github.com/NousResearch/hermes-agent/tree/90f5ed2c426c6eb41f8975d243e4f697033ee760)、特に `agent/acp_openai_bridge.py` と `agent/acp_client.py` を設計上の参考にしました。Hermes Agentのソースコードはこのリポジトリに移入していません。
+
+詳しくは[ソース由来の説明](docs/source-provenance.md)を参照してください。

@@ -102,3 +102,10 @@ uv run --locked -- ruff check .
 ```
 
 Publishing is a separate manual process and is not performed by normal development commands. See [LICENSE](LICENSE) for the project license.
+## Acknowledgments
+
+Unified AI Client's ACP support continues the development history of ACPBox. Some ACP implementation code was adapted from ACPBox and remains under the MIT License; the former gateway implementation has been removed. ACPBox exposed tool activity reported by the ACP agent through ACP updates, but did not support calls to tools supplied by the client. Unified AI Client added client-side tool calls using a prompt-mediated format.
+
+The prompt-based approach used to represent ACP tool calls was informed by the ACP integration in [Hermes Agent](https://github.com/NousResearch/hermes-agent/tree/90f5ed2c426c6eb41f8975d243e4f697033ee760), especially `agent/acp_openai_bridge.py` and `agent/acp_client.py`. Hermes Agent was a design reference; no Hermes Agent source code was imported into this repository.
+
+See [source provenance](docs/source-provenance.md) for details.
