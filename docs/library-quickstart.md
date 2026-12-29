@@ -188,6 +188,8 @@ async with AcpClient(["agent-command", "acp"], cwd=".") as client:
 
 The additions are optional at call sites: existing `generate(request)` and `stream(request)` calls remain valid. Existing consumers that handle `TextDelta` and `GenerationCompleted` can ignore the new event type; consumers that inspect every event should add an `AcpSessionUpdate` branch. `observer_context` is a non-secret correlation string, is not logged, and overrides the client-level permission observer context for that operation. When omitted, the client-level default is used.
 
+`AcpClient` accepts `stderr_mode=AcpStderrMode.INHERIT`, `.PIPE`, or `.DEVNULL`. `INHERIT` forwards raw child stderr to the parent process. `PIPE` drains and discards stderr without retaining it. `DEVNULL` discards it at process creation. The library default remains `DEVNULL`; applications that already expose an stderr setting should pass it explicitly.
+
 ## Generate a response
 
 ```python

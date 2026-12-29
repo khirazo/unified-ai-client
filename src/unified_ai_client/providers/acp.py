@@ -199,6 +199,14 @@ class _ClientCallbacks:
             return
 
 
+class AcpStderrMode(str, Enum):
+    """How an ACP agent process exposes standard error."""
+
+    INHERIT = "inherit"
+    PIPE = "pipe"
+    DEVNULL = "devnull"
+
+
 class AcpPermissionPolicy(str, Enum):
     """Permission response policy for ACP agent-native requests."""
 
@@ -354,6 +362,12 @@ class AcpDiscovery:
     selectors: tuple[AcpSelector, ...] = ()
 
 
+async def _discard_stderr(stream: asyncio.StreamReader) -> None:
+    """Drain child stderr without retaining or forwarding its contents."""
+    while await stream.read(64 * 1024):
+        pass
+
+
 class AcpClient:
     """Generate text through an ACP agent, reusing each session for schema repairs."""
 
@@ -366,6 +380,7 @@ class AcpClient:
         mode: str | None = None,
         effort: str | None = None,
         router_model: str | None = None,
+        stderr_mode: AcpStderrMode = AcpStderrMode.DEVNULL,
         permission_policy: AcpPermissionPolicy = AcpPermissionPolicy.DENY,
         permission_observer: AcpPermissionObserver | None = None,
         permission_observer_context: str | None = None,
@@ -390,6 +405,8 @@ class AcpClient:
         for name, value in (("mode", mode), ("effort", effort), ("router_model", router_model)):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ConfigurationError(f"{name} must be a non-empty string or None.")
+        if not isinstance(stderr_mode, AcpStderrMode):
+            raise ConfigurationError("stderr_mode must be an AcpStderrMode value.")
         if not isinstance(permission_policy, AcpPermissionPolicy):
             raise ConfigurationError("permission_policy must be an AcpPermissionPolicy value.")
         if permission_observer is not None and not callable(permission_observer):
@@ -403,6 +420,7 @@ class AcpClient:
         self._mode = mode
         self._effort = effort
         self._router_model = router_model
+        self._stderr_mode = stderr_mode
         self._permission_policy = permission_policy
         self._permission_observer = permission_observer
         self._permission_observer_context = permission_observer_context
@@ -710,6 +728,12 @@ class AcpClient:
     async def _agent_transport(self) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter]]:
         job = None
         reader_drain: asyncio.Task[bytes] | None = None
+        stderr_drain: asyncio.Task[None] | None = None
+        stderr = {
+            AcpStderrMode.INHERIT: None,
+            AcpStderrMode.PIPE: asyncio.subprocess.PIPE,
+            AcpStderrMode.DEVNULL: asyncio.subprocess.DEVNULL,
+        }[self._stderr_mode]
         command = self._command
         if sys.platform == "win32":
             from unified_ai_client.providers._windows_job import WindowsProcessJob
@@ -723,9 +747,11 @@ class AcpClient:
                 *command[1:],
                 env=self._env,
                 cwd=self._cwd,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=stderr,
                 shutdown_timeout=0.1 if job is not None else 2.0,
-            ) as (reader, writer, _process):
+            ) as (reader, writer, process):
+                if self._stderr_mode is AcpStderrMode.PIPE and process.stderr is not None:
+                    stderr_drain = asyncio.create_task(_discard_stderr(process.stderr))
                 try:
                     if job is not None:
                         ready = await asyncio.wait_for(reader.readline(), timeout=30.0)
@@ -742,6 +768,9 @@ class AcpClient:
                 if reader_drain is not None:
                     with suppress(Exception):
                         await reader_drain
+                if stderr_drain is not None:
+                    with suppress(Exception):
+                        await stderr_drain
             finally:
                 if job is not None:
                     job.close()

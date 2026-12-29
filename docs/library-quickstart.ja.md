@@ -268,6 +268,8 @@ client = AcpClient(
 )
 ```
 
+`AcpClient`の`stderr_mode`には`AcpStderrMode.INHERIT`、`.PIPE`、`.DEVNULL`を指定できます。`INHERIT`は子プロセスのstderrを親プロセスへ転送します。`PIPE`はstderrを読み捨て、内容を保持しません。`DEVNULL`はプロセス生成時に破棄します。libraryの既定値は従来どおり`DEVNULL`です。stderr設定を公開する利用アプリは明示的に値を渡してください。
+
 ## SIWCでサインインする
 
 SIWCを使うには、利用側アプリに`siwc`追加依存関係を入れます。アプリごとに安定した`app_id`を使います。初回登録時に`app_name`が表示されます。

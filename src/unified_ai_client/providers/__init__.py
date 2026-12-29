@@ -2,6 +2,7 @@
 
 from unified_ai_client.providers.acp import (
     AcpAuthenticationError,
+    AcpStderrMode,
     AcpCapabilityAvailability,
     AcpConfigurationError,
     AcpClient,
@@ -27,6 +28,7 @@ from unified_ai_client.providers.siwc_auth import Credentials, SIWCAuthenticator
 
 __all__ = [
     "AcpAuthenticationError",
+    "AcpStderrMode",
     "AcpCapabilityAvailability",
     "AcpConfigurationError",
     "AcpClient",
