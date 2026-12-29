@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -196,32 +196,7 @@ class AcpClient:
                             cwd=str(self._cwd),
                             mcp_servers=[],
                         )
-                        models = None
-                        if session.models is not None:
-                            models = tuple(
-                                AcpOption(item.model_id, item.name)
-                                for item in session.models.available_models
-                            )
-                        model_config = _config_options(session.config_options, "model")
-                        if model_config is not None:
-                            models = model_config
-                        if self._router_model is not None:
-                            if models is not None:
-                                raise UnsupportedFeatureError(
-                                    "router_model conflicts with an advertised ACP model selector."
-                                )
-                            models = (AcpOption(self._router_model, "Configured router model"),)
-                        modes = None
-                        if session.modes is not None:
-                            modes = tuple(
-                                AcpOption(item.id, item.name)
-                                for item in session.modes.available_modes
-                            )
-                        efforts = _config_options(session.config_options, "thought_level")
-                        config_modes = _config_options(session.config_options, "mode")
-                        if config_modes is not None:
-                            modes = config_modes
-                        return AcpDiscovery(models, modes, efforts)
+                        return _discovery_from_session(self, session)
                     finally:
                         await connection.close()
         except TimeoutError as error:
@@ -539,6 +514,7 @@ class AcpWorker:
         self._lock = asyncio.Lock()
         self._closed = False
         self._unusable = False
+        self._active_task: asyncio.Task[object] | None = None
 
     async def __aenter__(self) -> "AcpWorker":
         async with self._lock:
@@ -587,6 +563,11 @@ class AcpWorker:
 
     async def aclose(self) -> None:
         """Close the persistent connection and agent process owned by this worker."""
+        active_task = self._active_task
+        current_task = asyncio.current_task()
+        if active_task is not None and active_task is not current_task and not active_task.done():
+            active_task.cancel()
+            await _cancel_and_consume_task(active_task)
         async with self._lock:
             await self._close_resources()
 
@@ -596,17 +577,47 @@ class AcpWorker:
         self._closed = True
         self._client._workers.discard(self)
         connection, self._connection = self._connection, None
-        try:
-            if connection is not None:
-                await connection.close()
-        finally:
-            await self._close_transport()
+
+        async def close_connection_and_transport() -> None:
+            try:
+                if connection is not None:
+                    await connection.close()
+            finally:
+                await self._close_transport()
+
+        await _finish_cleanup(close_connection_and_transport())
+
+    async def discover(self) -> AcpDiscovery:
+        """Discover ACP capabilities on this worker's persistent connection."""
+        self._ensure_open()
+        async with self._operation_lock():
+            try:
+                async with asyncio.timeout(self._client._timeout_seconds):
+                    connection = self._require_connection()
+                    session = await _owned_new_session(connection, self._client._cwd)
+                    return _discovery_from_session(self._client, session)
+            except TimeoutError as error:
+                await self._mark_unusable()
+                raise ProviderError(
+                    "The ACP worker discovery request timed out and the worker was closed."
+                ) from error
+            except acp.RequestError as error:
+                await self._mark_unusable()
+                if error.code == acp.RequestError.auth_required().code:
+                    raise AuthenticationError("The ACP agent requires authentication.") from error
+                raise ProviderError("The ACP agent rejected the worker discovery request.") from error
+            except (OSError, RuntimeError) as error:
+                await self._mark_unusable()
+                raise ProviderError("Could not communicate with the ACP worker.") from error
+            except asyncio.CancelledError:
+                await self._mark_unusable()
+                raise
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         """Run one isolated generation session on the persistent ACP connection."""
         self._ensure_open()
         self._client._ensure_request_supported(request)
-        async with self._lock:
+        async with self._operation_lock():
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
                     return await self._generate_session(request)
@@ -642,7 +653,7 @@ class AcpWorker:
             message.role == "tool" or message.tool_calls for message in request.messages
         ):
             raise UnsupportedFeatureError("ACP application tool calls are not supported in streaming mode.")
-        async with self._lock:
+        async with self._operation_lock():
             connection = self._require_connection()
             callbacks = self._require_callbacks()
             prompt_task: asyncio.Task[acp.PromptResponse] | None = None
@@ -650,10 +661,7 @@ class AcpWorker:
             completed = False
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
-                    session = await connection.new_session(
-                        cwd=str(self._client._cwd),
-                        mcp_servers=[],
-                    )
+                    session = await _owned_new_session(connection, self._client._cwd)
                     await self._client._apply_session_options(connection, callbacks, session, request)
                     text_queue: asyncio.Queue[str] = asyncio.Queue()
                     callbacks.text_parts.clear()
@@ -686,39 +694,35 @@ class AcpWorker:
                             completed = True
                             break
             except TimeoutError as error:
-                await self._mark_unusable()
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise ProviderError("The ACP worker stream timed out and the worker was closed.") from error
             except acp.RequestError as error:
-                await self._mark_unusable()
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
                 if error.code == acp.RequestError.auth_required().code:
                     raise AuthenticationError("The ACP agent requires authentication.") from error
                 raise ProviderError("The ACP agent rejected the worker stream request.") from error
             except (OSError, RuntimeError) as error:
-                await self._mark_unusable()
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise ProviderError("Could not communicate with the ACP worker.") from error
             except ProviderError:
-                await self._mark_unusable()
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise
             except asyncio.CancelledError:
-                await self._mark_unusable()
+                await _cancel_and_consume_tasks(queue_task, prompt_task)
                 raise
             finally:
-                callbacks.text_queue = None
-                if queue_task is not None and not queue_task.done():
-                    queue_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await queue_task
-                if prompt_task is not None and not prompt_task.done():
-                    prompt_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await prompt_task
+                async def cleanup_stream() -> None:
+                    callbacks.text_queue = None
+                    await _cancel_and_consume_tasks(queue_task, prompt_task)
                     if not completed:
                         await self._mark_unusable()
+
+                await _finish_cleanup(cleanup_stream())
 
     async def _generate_session(self, request: GenerationRequest) -> GenerationResponse:
         connection = self._require_connection()
         callbacks = self._require_callbacks()
-        session = await connection.new_session(cwd=str(self._client._cwd), mcp_servers=[])
+        session = await _owned_new_session(connection, self._client._cwd)
         await self._client._apply_session_options(connection, callbacks, session, request)
         attempt_count = 0
 
@@ -731,8 +735,10 @@ class AcpWorker:
             )
             attempt_count += 1
             callbacks.text_parts.clear()
-            result = await connection.prompt(
-                [acp.text_block(prompt_text)], session_id=session.session_id
+            result = await _owned_prompt(
+                connection,
+                [acp.text_block(prompt_text)],
+                session.session_id,
             )
             await asyncio.sleep(0)
             reason = getattr(result.stop_reason, "value", result.stop_reason)
@@ -755,6 +761,16 @@ class AcpWorker:
         if transport is not None:
             await transport.__aexit__(None, None, None)
 
+    @asynccontextmanager
+    async def _operation_lock(self) -> AsyncIterator[None]:
+        async with self._lock:
+            self._ensure_open()
+            self._active_task = asyncio.current_task()
+            try:
+                yield
+            finally:
+                self._active_task = None
+
     def _require_connection(self) -> acp.Agent:
         self._ensure_open()
         if self._connection is None:
@@ -771,6 +787,95 @@ class AcpWorker:
         if self._closed or self._unusable:
             raise ConfigurationError("The ACP worker is closed or unusable.")
 
+
+
+def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) -> AcpDiscovery:
+    models = None
+    if session.models is not None:
+        models = tuple(
+            AcpOption(item.model_id, item.name)
+            for item in session.models.available_models
+        )
+    model_config = _config_options(session.config_options, "model")
+    if model_config is not None:
+        models = model_config
+    if client._router_model is not None:
+        if models is not None:
+            raise UnsupportedFeatureError(
+                "router_model conflicts with an advertised ACP model selector."
+            )
+        models = (AcpOption(client._router_model, "Configured router model"),)
+    modes = None
+    if session.modes is not None:
+        modes = tuple(AcpOption(item.id, item.name) for item in session.modes.available_modes)
+    efforts = _config_options(session.config_options, "thought_level")
+    config_modes = _config_options(session.config_options, "mode")
+    if config_modes is not None:
+        modes = config_modes
+    return AcpDiscovery(models, modes, efforts)
+
+
+async def _owned_prompt(
+    connection: acp.Agent,
+    prompt: list[acp.PromptRequest],
+    session_id: str,
+) -> acp.PromptResponse:
+    task = asyncio.create_task(connection.prompt(prompt, session_id=session_id))
+    try:
+        return await task
+    finally:
+        await _cancel_and_consume_tasks(task)
+
+
+async def _owned_new_session(
+    connection: acp.Agent,
+    cwd: Path,
+) -> acp.NewSessionResponse:
+    task = asyncio.create_task(connection.new_session(cwd=str(cwd), mcp_servers=[]))
+    try:
+        return await task
+    finally:
+        await _cancel_and_consume_tasks(task)
+
+
+async def _cancel_and_consume_tasks(*tasks: asyncio.Task[object] | None) -> None:
+    active_tasks = [task for task in tasks if task is not None]
+    for task in active_tasks:
+        if not task.done():
+            task.cancel()
+
+    async def consume() -> None:
+        if active_tasks:
+            await asyncio.gather(*active_tasks, return_exceptions=True)
+
+    await _finish_cleanup(consume())
+
+
+async def _cancel_and_consume_task(task: asyncio.Task[object]) -> None:
+    await _cancel_and_consume_tasks(task)
+
+
+async def _finish_cleanup(cleanup: Awaitable[object]) -> None:
+    task = asyncio.ensure_future(cleanup)
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.done():
+                interrupted = True
+        except BaseException:
+            break
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except BaseException:
+        if interrupted:
+            raise asyncio.CancelledError
+        raise
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 def _initial_prompt(request: GenerationRequest) -> str:

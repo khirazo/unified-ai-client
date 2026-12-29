@@ -43,6 +43,9 @@ for line in sys.stdin:
     elif method == "session/prompt":
         prompt_count += 1
         session_id = request["params"]["sessionId"]
+        delay = float(os.environ.get("FAKE_ACP_PROMPT_DELAY", "0"))
+        if delay > 0:
+            time.sleep(delay)
         if os.environ.get("FAKE_ACP_STREAM") == "1":
             for index, text in enumerate(("hello", " world")):
                 send(

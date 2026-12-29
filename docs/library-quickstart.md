@@ -107,7 +107,7 @@ async with client:
 
 ACP profiles may set `mode`, `effort`, `router_model`, `permission_policy`, and an `env` mapping. `permission_policy` accepts `"deny"` (the default) or `"allow_once"`. The adapter checks each selected session value against the agent's options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
 
-Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from a temporary initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value` and `display_name`. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Discovery uses the same adapter credentials and closes temporary ACP processes after listing.
+Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value` and `display_name`. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Client-level ACP discovery uses a temporary process; worker-level discovery reuses the worker process and connection while opening an isolated session.
 
 ```python
 from unified_ai_client.providers import AcpClient, OpenAICompatibleClient, SIWCResponsesClient
@@ -141,12 +141,15 @@ if isinstance(adapter, AcpClient):
     request = GenerationRequest(profile.model, (Message("user", "Say hello."),))
     async with adapter:
         async with adapter.open_worker() as worker:
+            options = await worker.discover()
             response = await worker.generate(request)
 elif isinstance(adapter, OpenAICompatibleClient):
     text_request = TextCompletionRequest(profile.model, "Write a short greeting:")
     async with adapter:
         response = await adapter.complete_text(text_request)
 ```
+
+`AcpWorker.discover()` returns the same `AcpDiscovery` shape as `AcpClient.discover()` and runs under the worker's operation lock. Discovery, generation, and streaming each use a new ACP session on that worker's persistent process and connection. If a worker operation times out, is cancelled, or fails at the transport layer, the worker closes and cannot be reused. Closing the parent client also cancels and collects an active worker operation before closing its process tree.
 
 ## Generate a response
 

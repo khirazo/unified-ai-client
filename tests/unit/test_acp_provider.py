@@ -22,7 +22,12 @@ from unified_ai_client import (
     TextDelta,
     UnsupportedFeatureError,
 )
-from unified_ai_client.providers.acp import AcpClient, AcpPermissionPolicy, _ClientCallbacks
+from unified_ai_client.providers.acp import (
+    AcpClient,
+    AcpPermissionPolicy,
+    _ClientCallbacks,
+    _finish_cleanup,
+)
 
 
 @pytest.mark.asyncio
@@ -508,6 +513,132 @@ async def test_acp_worker_reuses_connection_and_opens_fresh_session_per_generati
     prompts = [item for item in trace if item.get("method") == "session/prompt"]
     assert len(sessions) == len(prompts) == 2
     assert len({item["params"]["sessionId"] for item in prompts}) == 2
+
+
+@pytest.mark.asyncio
+async def test_acp_worker_timeout_closes_worker_without_unhandled_prompt_task(
+    tmp_path: Path,
+) -> None:
+    trace_path = tmp_path / "acp-worker-timeout-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Wait."),))
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict[str, object]] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    try:
+        async with AcpClient(
+            [sys.executable, str(fake_agent)],
+            cwd=tmp_path,
+            env={
+                "FAKE_ACP_TRACE": str(trace_path),
+                "FAKE_ACP_PROMPT_DELAY": "5",
+            },
+            timeout_seconds=0.2,
+        ) as client:
+            async with client.open_worker() as worker:
+                with pytest.raises(ProviderError, match="timed out"):
+                    await worker.generate(request)
+                with pytest.raises(ConfigurationError, match="closed or unusable"):
+                    await worker.generate(request)
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+    assert not loop_errors
+
+
+@pytest.mark.asyncio
+async def test_acp_worker_discovery_reuses_connection_and_opens_fresh_sessions(
+    tmp_path: Path,
+) -> None:
+    trace_path = tmp_path / "acp-worker-discovery-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_selection_agent.py"
+    request = GenerationRequest(model="model-a", messages=(Message("user", "Use it."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={"FAKE_ACP_TRACE": str(trace_path)},
+    ) as client:
+        async with client.open_worker() as worker:
+            discovery, response = await asyncio.gather(worker.discover(), worker.generate(request))
+
+    assert discovery.models is not None
+    assert [item.value for item in discovery.models] == ["model-a", "model-b"]
+    assert discovery.modes is not None
+    assert [item.value for item in discovery.modes] == ["code", "ask"]
+    assert discovery.efforts is not None
+    assert [item.value for item in discovery.efforts] == ["low", "high"]
+    assert response.text == "selected"
+    trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    assert sum(item.get("method") == "initialize" for item in trace) == 1
+    sessions = [item for item in trace if item.get("method") == "session/new"]
+    prompts = [item for item in trace if item.get("method") == "session/prompt"]
+    assert len(sessions) == 2
+    assert len(prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_acp_client_close_cancels_active_worker_operation(tmp_path: Path) -> None:
+    trace_path = tmp_path / "acp-worker-close-active-trace.jsonl"
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Wait."),))
+
+    client = AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(trace_path),
+            "FAKE_ACP_PROMPT_DELAY": "5",
+        },
+        timeout_seconds=30,
+    )
+    await client.__aenter__()
+    worker = client.open_worker()
+    await worker.__aenter__()
+    operation = asyncio.create_task(
+        worker.generate(request),
+        name="active-acp-worker-generation",
+    )
+    for _ in range(100):
+        if trace_path.exists() and any(
+            json.loads(line).get("method") == "session/prompt"
+            for line in trace_path.read_text(encoding="utf-8").splitlines()
+        ):
+            break
+        await asyncio.sleep(0.01)
+
+    await client.aclose()
+
+    with pytest.raises(asyncio.CancelledError):
+        await operation
+    assert worker._closed
+
+
+@pytest.mark.asyncio
+async def test_acp_cleanup_finishes_after_repeated_cancellation() -> None:
+    cleanup_started = asyncio.Event()
+    allow_cleanup_to_finish = asyncio.Event()
+    cleanup_finished = asyncio.Event()
+
+    async def cleanup() -> None:
+        cleanup_started.set()
+        await allow_cleanup_to_finish.wait()
+        cleanup_finished.set()
+
+    operation = asyncio.create_task(_finish_cleanup(cleanup()))
+    await cleanup_started.wait()
+    operation.cancel()
+    await asyncio.sleep(0)
+    operation.cancel()
+    await asyncio.sleep(0)
+    assert not cleanup_finished.is_set()
+
+    allow_cleanup_to_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await operation
+    assert cleanup_finished.is_set()
 
 
 @pytest.mark.asyncio
