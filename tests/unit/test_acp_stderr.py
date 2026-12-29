@@ -88,6 +88,7 @@ async def test_agent_transport_rejects_invalid_stderr_mode(tmp_path):
     with pytest.raises(ConfigurationError, match="stderr_mode"):
         AcpClient(["fake-agent"], cwd=tmp_path, stderr_mode="inherit-ish")
 
+
 def test_stderr_mode_is_appended_to_keyword_only_constructor_parameters() -> None:
     parameters = list(inspect.signature(AcpClient.__init__).parameters)
 
