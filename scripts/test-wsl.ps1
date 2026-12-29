@@ -14,7 +14,7 @@ if (-not $wsl) {
     throw "wsl.exe was not found. Install or enable WSL before running Linux tests."
 }
 
-$linuxRepoPath = (& $wsl.Source wslpath -u $repoRoot | Out-String).Trim()
+$linuxRepoPath = (& $wsl.Source --exec wslpath -u $repoRoot | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($linuxRepoPath)) {
     throw "Could not translate the repository path into WSL."
 }
@@ -39,5 +39,5 @@ uv sync --locked --extra dev
 uv run --locked -- pytest tests/ -v -m "not integration"
 '@
 
-& $wsl.Source --cd $linuxRepoPath -- bash -lc $linuxCommand
+& $wsl.Source --cd $linuxRepoPath --exec bash -lc $linuxCommand
 exit $LASTEXITCODE
