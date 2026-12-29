@@ -13,16 +13,17 @@ mode_selector = {
     "currentValue": "code",
     "options": [{"value": "code", "name": "Code"}, {"value": "ask", "name": "Ask"}],
 }
+model_selector = {
+    "type": "select",
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "currentValue": "model-a",
+    "options": [{"value": "model-a", "name": "Model A"}, {"value": "model-b", "name": "Model B"}],
+}
 options = [
     *([] if os.environ.get("FAKE_ACP_LEGACY_MODE") == "1" else [mode_selector]),
-    {
-        "type": "select",
-        "id": "model",
-        "name": "Model",
-        "category": "model",
-        "currentValue": "model-a",
-        "options": [{"value": "model-a", "name": "Model A"}, {"value": "model-b", "name": "Model B"}],
-    },
+    model_selector,
     {
         "type": "select",
         "id": "effort",
@@ -87,9 +88,25 @@ for line in sys.stdin:
             }
         send({"jsonrpc": "2.0", "id": request["id"], "result": result})
     elif method == "session/set_mode":
+        if os.environ.get("FAKE_ACP_DYNAMIC_MODEL") == "1":
+            mode_selector["currentValue"] = params["modeId"]
+            model_selector["currentValue"] = "ask-model"
+            model_selector["options"] = [{"value": "ask-model", "name": "Ask model"}]
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {"sessionUpdate": "config_option_update", "configOptions": options},
+                },
+            })
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": {"sessionUpdate": "current_mode_update", "currentModeId": params["modeId"]}}})
         send({"jsonrpc": "2.0", "id": request["id"], "result": {}})
     elif method == "session/set_config_option":
+        if params["configId"] == "mode" and os.environ.get("FAKE_ACP_DYNAMIC_MODEL") == "1":
+            mode_selector["currentValue"] = params["value"]
+            model_selector["currentValue"] = "ask-model"
+            model_selector["options"] = [{"value": "ask-model", "name": "Ask model"}]
         if params["value"] != os.environ.get("FAKE_ACP_IGNORE_CONFIG_VALUE"):
             for option in options:
                 if option["id"] == params["configId"]:

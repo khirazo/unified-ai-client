@@ -193,7 +193,7 @@ async with AcpClient(
 
 指定するmodelはACPエージェントが提供する必要があります。通常の`generate()`または`stream()`ごとにエージェントプロセスとsessionを開始します。エージェントのpermission requestは既定で拒否されます。`allow_once`を使うにはエージェントがその選択肢を提供している必要があります。worker APIでは1つのプロセスと接続を再利用しながら、操作ごとに新しいsessionを作れます。workerの操作は直列化されます。
 
-worker上の`discover()`は同じプロセスと接続を使い、独立したsessionからmodel、mode、effortを取得します。`AcpClient.discover()`と同じ`AcpDiscovery`を返します。
+worker上の`discover()`は同じプロセスと接続を使い、独立したsessionからmodel、mode、effortを取得します。`AcpClient.discover()`と同じ`AcpDiscovery`を返します。ACP clientにmodeを設定している場合、discoveryはselectorを返す前にmodeを適用して確認します。modeによってmodelやeffortの選択肢が変わる場合があるためです。
 
 `AcpWorker.generate()`には、操作単位でACPの`session/update`通知を受け取るasync observerを指定できます。`AcpSessionUpdate`は`unified_ai_client.providers`からimportでき、元の`session_id`と通知payload全体のJSON-safe snapshotを持ちます。未知のupdate kindも含め、libraryは要約やフィルターを行いません。observerの通常例外は応答やworker状態に影響しません。observer自身がcancelした場合は操作をcancelし、cleanup後にworkerを閉じます。observerの処理時間は操作timeoutに含まれます。
 

@@ -460,8 +460,9 @@ class AcpClient:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._agent_transport() as (reader, writer):
+                    callbacks = self._new_callbacks()
                     connection = acp.connect_to_agent(
-                        self._new_callbacks(), writer, reader
+                        callbacks, writer, reader
                     )
                     try:
                         await connection.initialize(
@@ -472,6 +473,9 @@ class AcpClient:
                         session = await connection.new_session(
                             cwd=str(self._cwd),
                             mcp_servers=[],
+                        )
+                        session = await _apply_configured_discovery_mode(
+                            self, connection, callbacks, session
                         )
                         return _discovery_from_session(self, session)
                     finally:
@@ -988,7 +992,11 @@ class AcpWorker:
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
                     connection = self._require_connection()
+                    callbacks = self._require_callbacks()
                     session = await _owned_new_session(connection, self._client._cwd)
+                    session = await _apply_configured_discovery_mode(
+                        self._client, connection, callbacks, session
+                    )
                     return _discovery_from_session(self._client, session)
             except TimeoutError as error:
                 await self._mark_unusable()
@@ -1333,6 +1341,46 @@ class AcpWorker:
         if self._closed or self._unusable:
             raise ConfigurationError("The ACP worker is closed or unusable.")
 
+
+
+async def _apply_configured_discovery_mode(
+    client: AcpClient,
+    connection: acp.Agent,
+    callbacks: _ClientCallbacks,
+    session: acp.NewSessionResponse,
+) -> acp.NewSessionResponse:
+    """Apply the client's configured mode before reporting mode-dependent selectors."""
+    mode = client._mode
+    if mode is None:
+        return session
+
+    config_options = session.config_options
+    mode_selector = _find_config_selector(config_options, "mode")
+    if mode_selector is not None:
+        updated_options = await _set_config_option(
+            connection, session.session_id, config_options, "mode", mode
+        )
+        return session.model_copy(update={"config_options": updated_options})
+
+    mode_state = session.modes
+    if mode_state is None or mode not in {item.id for item in mode_state.available_modes}:
+        raise AcpUnsupportedFeatureError(
+            "The requested ACP mode is unavailable.", code=AcpErrorCode.MODE_UNAVAILABLE
+        )
+    if mode == mode_state.current_mode_id:
+        return session
+
+    await connection.set_session_mode(mode, session.session_id)
+    await asyncio.sleep(0)
+    if callbacks.mode_updates.get(session.session_id) != mode:
+        raise _acp_provider_error(
+            "The ACP agent did not confirm the requested mode.",
+            AcpErrorCode.SELECTION_UNCONFIRMED,
+            AcpWorkerDisposition.CLOSED,
+        )
+    updated_options = callbacks.config_updates.get(session.session_id, config_options)
+    updated_modes = mode_state.model_copy(update={"current_mode_id": mode})
+    return session.model_copy(update={"modes": updated_modes, "config_options": updated_options})
 
 
 def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) -> AcpDiscovery:
