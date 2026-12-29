@@ -2,6 +2,8 @@
 
 This document records the source history and design references relevant to the current ACP implementation.
 
+[日本語版](source-provenance.ja.md)
+
 ## ACPBox
 
 Unified AI Client continues the development history of ACPBox and `llm-via-acp`. The gateway implementation was removed from this repository, but ACP functionality remains. In particular, the Windows ACP child-process helper in `src/unified_ai_client/providers/_windows_job_child.py` was adapted from the corresponding ACPBox implementation. The ACP tool-call handling also carries forward adapted work from the repository's ACP-era tool bridge.
