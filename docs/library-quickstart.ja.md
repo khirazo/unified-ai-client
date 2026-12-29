@@ -191,7 +191,24 @@ async with AcpClient(
     response = await client.generate(request)
 ```
 
-指定するmodelはACPエージェントが提供する必要があります。通常の`generate()`または`stream()`ごとにエージェントプロセスとsessionを開始します。エージェントのpermission requestは既定で拒否されます。`allow_once`を使うにはエージェントがその選択肢を提供している必要があります。worker APIでは1つのプロセスと接続を再利用しながら、操作ごとに新しいsessionを作れます。
+指定するmodelはACPエージェントが提供する必要があります。通常の`generate()`または`stream()`ごとにエージェントプロセスとsessionを開始します。エージェントのpermission requestは既定で拒否されます。`allow_once`を使うにはエージェントがその選択肢を提供している必要があります。worker APIでは1つのプロセスと接続を再利用しながら、操作ごとに新しいsessionを作れます。workerの操作は直列化されます。
+
+worker上の`discover()`は同じプロセスと接続を使い、独立したsessionからmodel、mode、effortを取得します。`AcpClient.discover()`と同じ`AcpDiscovery`を返します。
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import AcpClient
+
+request = GenerationRequest("model-id", (Message("user", "短い挨拶を書いてください。"),))
+
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    async with client.open_worker() as worker:
+        options = await worker.discover()
+        models = options.models or ()
+        response = await worker.generate(request)
+```
+
+workerの操作がtimeout、cancel、ACP transport failureになった場合、接続を安全に再利用できないためworkerを閉じます。親`AcpClient`を閉じると、実行中のworker操作もcancelして回収した後にprocess treeを終了します。
 
 ## SIWCでサインインする
 
