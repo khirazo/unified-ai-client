@@ -60,6 +60,84 @@ for line in sys.stdin:
         delay = float(os.environ.get("FAKE_ACP_PROMPT_DELAY", "0"))
         if delay > 0:
             time.sleep(delay)
+        update_count = int(os.environ.get("FAKE_ACP_FLOOD_UPDATES", "0"))
+        if update_count:
+            for index in range(update_count):
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "future_update",
+                                "sequence": index,
+                            },
+                        },
+                    }
+                )
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+            continue
+        if os.environ.get("FAKE_ACP_INTERLEAVED_UPDATES") == "1":
+            updates = [
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "hello"},
+                },
+                {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "thinking"},
+                },
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tool-1",
+                    "title": "Run command",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": {"command": "private"},
+                },
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tool-1",
+                    "status": "completed",
+                },
+                {
+                    "sessionUpdate": "plan",
+                    "entries": [
+                        {
+                            "content": "Finish the request",
+                            "priority": "high",
+                            "status": "completed",
+                        }
+                    ],
+                },
+                {
+                    "sessionUpdate": "future_update",
+                    "futureField": {"preserved": True},
+                },
+            ]
+            for update in updates:
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {"sessionId": session_id, "update": update},
+                    }
+                )
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": {"stopReason": "end_turn"},
+                }
+            )
+            continue
         if os.environ.get("FAKE_ACP_STREAM") == "1":
             for index, text in enumerate(("hello", " world")):
                 send(

@@ -195,6 +195,31 @@ async with AcpClient(
 
 worker上の`discover()`は同じプロセスと接続を使い、独立したsessionからmodel、mode、effortを取得します。`AcpClient.discover()`と同じ`AcpDiscovery`を返します。
 
+`AcpWorker.generate()`には、操作単位でACPの`session/update`通知を受け取るasync observerを指定できます。`AcpSessionUpdate`は`unified_ai_client.providers`からimportでき、元の`session_id`と通知payload全体のJSON-safe snapshotを持ちます。未知のupdate kindも含め、libraryは要約やフィルターを行いません。observerの通常例外は応答やworker状態に影響しません。observer自身がcancelした場合は操作をcancelし、cleanup後にworkerを閉じます。observerの処理時間は操作timeoutに含まれます。
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import AcpClient, AcpSessionUpdate
+
+
+async def observe_update(event: AcpSessionUpdate) -> None:
+    print(event.session_id, event.update)
+
+
+request = GenerationRequest("your-model", (Message("user", "Work on this request."),))
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    async with client.open_worker() as worker:
+        response = await worker.generate(
+            request,
+            session_update_observer=observe_update,
+            observer_context="request-42",
+        )
+```
+
+`AcpWorker.stream()`は`AcpSessionUpdate`を`TextDelta`、`GenerationCompleted`と同じ順序付きevent streamで返します。`agent_message_chunk`では対応する`AcpSessionUpdate`の後に`TextDelta`を返します。queueは有界で、consumerが遅い場合のbackpressureも操作timeoutに含まれます。consumerがgeneratorをclose／cancelした場合はpromptとupdate taskをcancelして回収します。sessionを安全に再利用できない中断ではworkerを閉じます。失敗した操作は自動再送しません。discoveryのupdateは別扱いです。
+
+新しい引数とeventは追加機能です。既存の`generate(request)`と`stream(request)`呼び出しはそのまま使えます。`TextDelta`と`GenerationCompleted`を処理する既存consumerは新しいeventを無視できます。すべてのeventを確認するconsumerは`AcpSessionUpdate`の分岐を追加してください。`observer_context`には秘密を含めないcorrelation stringを渡します。値はlogに記録されず、指定した操作ではclient側のpermission observer用contextより優先されます。省略時はclient側のdefaultを使います。
+
 既存の`AcpDiscovery.models`、`modes`、`efforts`と`AcpOption(value, display_name)`はそのまま使えます。詳細は追加された`selectors`から取得できます。各selectorはcategory、情報源、ACPの`config_id`、selector／選択肢の説明、選択肢の順序とgroup ID／name、agentが報告したcurrent value、availabilityを持ちます。`UNREPORTED`はcategory自体が報告されなかった状態で、空の`options`を持つ`AVAILABLE`とは異なります。未知のconfig categoryも保持し、先頭の選択肢をcurrent valueと推測しません。
 
 ```python

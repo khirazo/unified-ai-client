@@ -163,6 +163,31 @@ elif isinstance(adapter, OpenAICompatibleClient):
 
 `AcpWorker.discover()` returns the same `AcpDiscovery` shape as `AcpClient.discover()` and runs under the worker's operation lock. Discovery, generation, and streaming each use a new ACP session on that worker's persistent process and connection. If a worker operation times out, is cancelled, or fails at the transport layer, the worker closes and cannot be reused. Closing the parent client also cancels and collects an active worker operation before closing its process tree.
 
+`AcpWorker.generate()` can forward every ACP `session/update` notification to an operation-local async observer. `AcpSessionUpdate` is exported from `unified_ai_client.providers` and contains the originating `session_id` and a JSON-safe snapshot of the complete update payload. The library preserves unknown update kinds and does not summarize or filter them. Ordinary observer exceptions are ignored without changing the response or worker state. If the observer cancels itself, the operation is cancelled and the worker is closed after cleanup. Observer time is part of the operation timeout.
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import AcpSessionUpdate, AcpClient
+
+
+async def observe_update(event: AcpSessionUpdate) -> None:
+    print(event.session_id, event.update)
+
+
+request = GenerationRequest("your-model", (Message("user", "Work on this request."),))
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    async with client.open_worker() as worker:
+        response = await worker.generate(
+            request,
+            session_update_observer=observe_update,
+            observer_context="request-42",
+        )
+```
+
+`AcpWorker.stream()` yields `AcpSessionUpdate` in the same ordered event stream as `TextDelta` and `GenerationCompleted`. An `agent_message_chunk` produces its `AcpSessionUpdate` followed by the matching `TextDelta`. The stream uses bounded backpressure; a slow consumer counts toward the operation timeout. If the consumer closes or cancels the generator, the prompt and update tasks are cancelled and collected, and the worker is closed when the interrupted session is no longer safe to reuse. No failed operation is automatically retried. Discovery updates remain separate.
+
+The additions are optional at call sites: existing `generate(request)` and `stream(request)` calls remain valid. Existing consumers that handle `TextDelta` and `GenerationCompleted` can ignore the new event type; consumers that inspect every event should add an `AcpSessionUpdate` branch. `observer_context` is a non-secret correlation string, is not logged, and overrides the client-level permission observer context for that operation. When omitted, the client-level default is used.
+
 ## Generate a response
 
 ```python

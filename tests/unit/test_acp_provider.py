@@ -31,6 +31,7 @@ from unified_ai_client.providers.acp import (
     AcpPermissionOutcome,
     AcpPermissionPolicy,
     AcpProviderError,
+    AcpSessionUpdate,
     AcpUnsupportedFeatureError,
     AcpWorkerDisposition,
     _ClientCallbacks,
@@ -123,6 +124,244 @@ async def test_acp_stream_yields_text_deltas_and_completion(tmp_path: Path) -> N
         events = [event async for event in client.stream(request)]
 
     assert events == [TextDelta("hello"), TextDelta(" world"), GenerationCompleted("end_turn")]
+
+
+@pytest.mark.asyncio
+async def test_worker_generate_forwards_every_json_safe_session_update_in_order(
+    tmp_path: Path,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Do work."),))
+    events: list[AcpSessionUpdate] = []
+
+    async def observer(event: AcpSessionUpdate) -> None:
+        events.append(event)
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "generate-trace.jsonl"),
+            "FAKE_ACP_INTERLEAVED_UPDATES": "1",
+        },
+        timeout_seconds=5,
+    ) as client:
+        async with client.open_worker() as worker:
+            response = await worker.generate(request, session_update_observer=observer)
+
+    assert response.text == "hello"
+    assert [event.update["sessionUpdate"] for event in events] == [
+        "agent_message_chunk",
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "plan",
+        "future_update",
+    ]
+    assert {event.session_id for event in events} == {"fake-session-1"}
+    assert events[0].update["content"] == {"type": "text", "text": "hello"}
+    assert events[2].update["rawInput"] == {"command": "private"}
+    assert events[-1].update["futureField"] == {"preserved": True}
+
+
+@pytest.mark.asyncio
+async def test_worker_stream_interleaves_updates_and_text_without_losing_order(
+    tmp_path: Path,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Do work."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "stream-trace.jsonl"),
+            "FAKE_ACP_INTERLEAVED_UPDATES": "1",
+        },
+        timeout_seconds=5,
+    ) as client:
+        async with client.open_worker() as worker:
+            events = [event async for event in worker.stream(request)]
+
+    assert [
+        event.update["sessionUpdate"] if isinstance(event, AcpSessionUpdate) else type(event)
+        for event in events
+    ] == [
+        "agent_message_chunk",
+        TextDelta,
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "plan",
+        "future_update",
+        GenerationCompleted,
+    ], repr(events)
+    assert events[1] == TextDelta("hello")
+    assert events[-1] == GenerationCompleted("end_turn")
+
+
+@pytest.mark.asyncio
+async def test_existing_worker_stream_consumer_can_ignore_session_updates(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Say hello."),))
+    chunks: list[str] = []
+    completed = False
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "legacy-consumer-trace.jsonl"),
+            "FAKE_ACP_STREAM": "1",
+        },
+    ) as client:
+        async with client.open_worker() as worker:
+            async for event in worker.stream(request):
+                if isinstance(event, TextDelta):
+                    chunks.append(event.text)
+                elif isinstance(event, GenerationCompleted):
+                    completed = event.finish_reason == "end_turn"
+
+    assert chunks == ["hello", " world"]
+    assert completed
+
+
+@pytest.mark.asyncio
+async def test_worker_stream_preserves_updates_across_bounded_queue_backpressure(
+    tmp_path: Path,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Report progress."),))
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "bounded-stream-trace.jsonl"),
+            "FAKE_ACP_FLOOD_UPDATES": "130",
+        },
+        timeout_seconds=10,
+    ) as client:
+        async with client.open_worker() as worker:
+            events = [event async for event in worker.stream(request)]
+
+    updates = [event for event in events if isinstance(event, AcpSessionUpdate)]
+    assert [event.update["sequence"] for event in updates] == list(range(130))
+    assert events[-1] == GenerationCompleted("end_turn")
+
+
+@pytest.mark.asyncio
+async def test_worker_update_observer_failure_does_not_fail_or_close_worker(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Do work."),))
+
+    async def observer(_event: AcpSessionUpdate) -> None:
+        raise RuntimeError("private observer detail")
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "observer-failure-trace.jsonl"),
+            "FAKE_ACP_INTERLEAVED_UPDATES": "1",
+        },
+    ) as client:
+        async with client.open_worker() as worker:
+            response = await worker.generate(request, session_update_observer=observer)
+            next_response = await worker.generate(request)
+
+    assert response.text == "hello"
+    assert next_response.text == "hello"
+
+
+@pytest.mark.asyncio
+async def test_worker_update_observer_cancellation_cancels_and_closes_operation(
+    tmp_path: Path,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Do work."),))
+
+    async def observer(_event: AcpSessionUpdate) -> None:
+        raise asyncio.CancelledError
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "observer-cancel-trace.jsonl"),
+            "FAKE_ACP_INTERLEAVED_UPDATES": "1",
+        },
+    ) as client:
+        worker = client.open_worker()
+        await worker.__aenter__()
+        with pytest.raises(asyncio.CancelledError):
+            await worker.generate(request, session_update_observer=observer)
+        with pytest.raises(ConfigurationError, match="closed or unusable"):
+            await worker.generate(request)
+
+
+@pytest.mark.asyncio
+async def test_worker_update_observer_time_is_included_in_operation_timeout(tmp_path: Path) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_json_repair_agent.py"
+    request = GenerationRequest(model="fake-agent", messages=(Message("user", "Do work."),))
+    observer_started = asyncio.Event()
+
+    async def slow_observer(_event: AcpSessionUpdate) -> None:
+        observer_started.set()
+        await asyncio.Event().wait()
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "observer-timeout-trace.jsonl"),
+            "FAKE_ACP_INTERLEAVED_UPDATES": "1",
+        },
+        timeout_seconds=0.1,
+    ) as client:
+        worker = client.open_worker()
+        await worker.__aenter__()
+        with pytest.raises(AcpProviderError) as exc_info:
+            await worker.generate(request, session_update_observer=slow_observer)
+        assert observer_started.is_set()
+        assert exc_info.value.code is AcpErrorCode.TIMEOUT
+        assert exc_info.value.worker_disposition is AcpWorkerDisposition.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_worker_operation_context_overrides_and_then_restores_permission_context(
+    tmp_path: Path,
+) -> None:
+    fake_agent = Path(__file__).parents[1] / "fakes" / "acp_permission_agent.py"
+    decisions: list[AcpPermissionDecision] = []
+
+    async def observer(event: AcpPermissionDecision) -> None:
+        decisions.append(event)
+
+    async with AcpClient(
+        [sys.executable, str(fake_agent)],
+        cwd=tmp_path,
+        env={
+            "FAKE_ACP_TRACE": str(tmp_path / "operation-context-trace.jsonl"),
+            "FAKE_ACP_PERMISSION_KIND": "allow_once",
+        },
+        permission_policy=AcpPermissionPolicy.ALLOW_ONCE,
+        permission_observer=observer,
+        permission_observer_context="client-default",
+    ) as client:
+        async with client.open_worker() as worker:
+            await worker.generate(
+                GenerationRequest("fake-agent", (Message("user", "Check permission."),)),
+                observer_context="operation-1",
+            )
+            await worker.generate(
+                GenerationRequest("fake-agent", (Message("user", "Check permission again."),))
+            )
+
+    assert [decision.observer_context for decision in decisions] == [
+        "operation-1",
+        "client-default",
+    ]
 
 
 @pytest.mark.asyncio
@@ -977,7 +1216,20 @@ async def test_acp_worker_serializes_stream_turns_on_one_connection(tmp_path: Pa
             first = [event async for event in worker.stream(request)]
             second = [event async for event in worker.stream(request)]
 
-    assert first == second == [TextDelta("hello"), TextDelta(" world"), GenerationCompleted("end_turn")]
+    for events, session_id in ((first, "fake-session-1"), (second, "fake-session-2")):
+        assert [
+            event.update["sessionUpdate"] if isinstance(event, AcpSessionUpdate) else event
+            for event in events
+        ] == [
+            "agent_message_chunk",
+            TextDelta("hello"),
+            "agent_message_chunk",
+            TextDelta(" world"),
+            GenerationCompleted("end_turn"),
+        ]
+        assert all(
+            event.session_id == session_id for event in events if isinstance(event, AcpSessionUpdate)
+        )
     trace = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert sum(item.get("method") == "initialize" for item in trace) == 1
     assert sum(item.get("method") == "session/new" for item in trace) == 2
@@ -1001,6 +1253,7 @@ async def test_closing_interrupted_worker_stream_closes_worker(tmp_path: Path) -
         async with client.open_worker() as worker:
             stream = worker.stream(request)
             async with aclosing(stream):
+                assert isinstance(await anext(stream), AcpSessionUpdate)
                 assert await anext(stream) == TextDelta("hello")
             with pytest.raises(ConfigurationError, match="closed or unusable"):
                 await worker.generate(request)

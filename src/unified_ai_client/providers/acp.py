@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 
 import acp
+from acp.connection import StreamDirection, StreamEvent
 
 from unified_ai_client.errors import (
     AuthenticationError,
@@ -45,32 +46,102 @@ class _ClientCallbacks:
         self.permission_policy = permission_policy
         self.permission_observer = permission_observer
         self.observer_context = observer_context
+        self.session_update_observer: AcpSessionUpdateObserver | None = None
+        self.operation_task: asyncio.Task[object] | None = None
         self.text_parts: list[str] = []
         self.text_queue: asyncio.Queue[str] | None = None
+        self.event_queue: asyncio.Queue[AcpSessionUpdate | TextDelta] | None = None
+        self.raw_event_forwarding = False
+        self.pending_updates = 0
+        self.updates_idle = asyncio.Event()
+        self.updates_idle.set()
+        self.update_error: BaseException | None = None
+        self.update_lock = asyncio.Lock()
         self.mode_updates: dict[str, str] = {}
         self.config_updates: dict[str, list[object]] = {}
 
     async def session_update(self, session_id: str, update: object, **kwargs: object) -> None:
         del kwargs
-        update_kind = getattr(update, "session_update", None)
-        if update_kind == "current_mode_update":
-            mode_id = getattr(update, "current_mode_id", None)
-            if isinstance(mode_id, str):
-                self.mode_updates[session_id] = mode_id
-            return
-        if update_kind == "config_option_update":
-            options = getattr(update, "config_options", None)
-            if isinstance(options, list):
-                self.config_updates[session_id] = options
-            return
-        if update_kind != "agent_message_chunk":
-            return
-        content = getattr(update, "content", None)
-        text = getattr(content, "text", None)
-        if isinstance(text, str):
-            self.text_parts.append(text)
-            if self.text_queue is not None:
-                self.text_queue.put_nowait(text)
+        self.pending_updates += 1
+        self.updates_idle.clear()
+        try:
+            async with self.update_lock:
+                event = AcpSessionUpdate(session_id, _session_update_json(update))
+                update_kind = event.update.get("sessionUpdate")
+                if update_kind == "current_mode_update":
+                    mode_id = event.update.get("currentModeId")
+                    if isinstance(mode_id, str):
+                        self.mode_updates[session_id] = mode_id
+                elif update_kind == "config_option_update":
+                    options = getattr(update, "config_options", None)
+                    if isinstance(options, list):
+                        self.config_updates[session_id] = options
+
+                if update_kind == "agent_message_chunk":
+                    content = getattr(update, "content", None)
+                    text = getattr(content, "text", None)
+                    if isinstance(text, str):
+                        self.text_parts.append(text)
+                        if not self.raw_event_forwarding and self.text_queue is not None:
+                            self.text_queue.put_nowait(text)
+                if not self.raw_event_forwarding:
+                    await self._forward_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.update_error = error
+        finally:
+            self.pending_updates -= 1
+            if self.pending_updates == 0:
+                self.updates_idle.set()
+
+    async def forward_raw_session_update(
+        self, session_id: str, update: Mapping[str, object]
+    ) -> None:
+        self.pending_updates += 1
+        self.updates_idle.clear()
+        try:
+            async with self.update_lock:
+                event = AcpSessionUpdate(session_id, _session_update_json(update))
+                await self._forward_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            self.update_error = error
+        finally:
+            self.pending_updates -= 1
+            if self.pending_updates == 0:
+                self.updates_idle.set()
+
+    async def _forward_event(self, event: "AcpSessionUpdate") -> None:
+        if self.session_update_observer is not None:
+            try:
+                await self.session_update_observer(event)
+            except asyncio.CancelledError:
+                observer_task = asyncio.current_task()
+                if observer_task is None or observer_task.cancelling() == 0:
+                    operation_task = self.operation_task
+                    if operation_task is not None and not operation_task.done():
+                        operation_task.cancel()
+                raise
+            except Exception:
+                # Optional diagnostics must not change generation success.
+                pass
+        if self.event_queue is not None:
+            await self.event_queue.put(event)
+            if event.update.get("sessionUpdate") == "agent_message_chunk":
+                content = event.update.get("content")
+                text = content.get("text") if isinstance(content, Mapping) else None
+                if isinstance(text, str):
+                    await self.event_queue.put(TextDelta(text))
+
+    async def wait_for_updates(self) -> None:
+        await self.updates_idle.wait()
+        if self.update_error is not None:
+            error, self.update_error = self.update_error, None
+            if isinstance(error, asyncio.CancelledError):
+                raise error
+            raise ValueError("The ACP agent sent an invalid session update.") from None
 
     async def request_permission(
         self,
@@ -153,6 +224,17 @@ class AcpPermissionDecision:
 
 
 AcpPermissionObserver = Callable[[AcpPermissionDecision], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class AcpSessionUpdate:
+    """JSON-safe snapshot of one ACP session/update notification."""
+
+    session_id: str
+    update: Mapping[str, object]
+
+
+AcpSessionUpdateObserver = Callable[[AcpSessionUpdate], Awaitable[None]]
 
 
 class AcpDiscoverySource(str, Enum):
@@ -797,6 +879,7 @@ class AcpWorker:
             self._transport = transport
             callbacks = self._client._new_callbacks()
             connection = acp.connect_to_agent(callbacks, writer, reader)
+            callbacks.raw_event_forwarding = _observe_raw_session_updates(connection, callbacks)
             await connection.initialize(
                 protocol_version=1,
                 client_capabilities={},
@@ -914,14 +997,36 @@ class AcpWorker:
                 await self._mark_unusable()
                 raise
 
-    async def generate(self, request: GenerationRequest) -> GenerationResponse:
-        """Run one isolated generation session on the persistent ACP connection."""
+    async def generate(
+        self,
+        request: GenerationRequest,
+        *,
+        session_update_observer: AcpSessionUpdateObserver | None = None,
+        observer_context: str | None = None,
+    ) -> GenerationResponse:
+        """Run one isolated generation session and optionally observe its session updates."""
         self._ensure_open()
         self._client._ensure_request_supported(request)
+        if session_update_observer is not None and not callable(session_update_observer):
+            raise ConfigurationError("session_update_observer must be an async callable or None.")
+        if observer_context is not None and not isinstance(observer_context, str):
+            raise ConfigurationError("observer_context must be a string or None.")
         async with self._operation_lock():
+            callbacks = self._require_callbacks()
+            previous_context = callbacks.observer_context
+            previous_observer = callbacks.session_update_observer
+            previous_operation_task = callbacks.operation_task
+            callbacks.observer_context = (
+                observer_context
+                if observer_context is not None
+                else self._client._permission_observer_context
+            )
+            callbacks.session_update_observer = session_update_observer
+            callbacks.operation_task = asyncio.current_task()
+            callbacks.update_error = None
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
-                    return await self._generate_session(request)
+                    return await self._generate_session(request, callbacks)
             except TimeoutError as error:
                 await self._mark_unusable()
                 raise _acp_provider_error(
@@ -973,12 +1078,21 @@ class AcpWorker:
             except asyncio.CancelledError:
                 await self._mark_unusable()
                 raise
+            finally:
+                callbacks.observer_context = previous_context
+                callbacks.session_update_observer = previous_observer
+                callbacks.operation_task = previous_operation_task
 
     async def stream(
-        self, request: GenerationRequest
-    ) -> AsyncGenerator[GenerationCompleted | TextDelta, None]:
+        self,
+        request: GenerationRequest,
+        *,
+        observer_context: str | None = None,
+    ) -> AsyncGenerator[AcpSessionUpdate | GenerationCompleted | TextDelta, None]:
         """Stream one isolated operation; an interrupted turn closes the worker."""
         self._ensure_open()
+        if observer_context is not None and not isinstance(observer_context, str):
+            raise ConfigurationError("observer_context must be a string or None.")
         self._client._ensure_request_supported(request)
         if request.json_schema is not None:
             raise AcpUnsupportedFeatureError(
@@ -996,38 +1110,57 @@ class AcpWorker:
             connection = self._require_connection()
             callbacks = self._require_callbacks()
             prompt_task: asyncio.Task[acp.PromptResponse] | None = None
-            queue_task: asyncio.Task[str] | None = None
+            queue_task: asyncio.Task[AcpSessionUpdate | TextDelta] | None = None
             completed = False
             reusable_validation_failure = False
+            previous_context = callbacks.observer_context
+            previous_event_queue = callbacks.event_queue
+            previous_operation_task = callbacks.operation_task
+            callbacks.observer_context = (
+                observer_context
+                if observer_context is not None
+                else self._client._permission_observer_context
+            )
+            callbacks.operation_task = asyncio.current_task()
+            callbacks.update_error = None
             try:
                 async with asyncio.timeout(self._client._timeout_seconds):
+                    event_queue: asyncio.Queue[AcpSessionUpdate | TextDelta] = asyncio.Queue(
+                        maxsize=64
+                    )
+                    callbacks.event_queue = event_queue
                     session = await _owned_new_session(connection, self._client._cwd)
                     await self._client._apply_session_options(connection, callbacks, session, request)
-                    text_queue: asyncio.Queue[str] = asyncio.Queue()
                     callbacks.text_parts.clear()
-                    callbacks.text_queue = text_queue
+                    callbacks.text_queue = None
                     prompt_task = asyncio.create_task(
                         connection.prompt(
                             [acp.text_block(_initial_prompt(request))],
                             session_id=session.session_id,
                         )
                     )
-                    queue_task = asyncio.create_task(text_queue.get())
+                    queue_task = asyncio.create_task(event_queue.get())
                     while True:
                         done, _pending = await asyncio.wait(
                             {prompt_task, queue_task}, return_when=asyncio.FIRST_COMPLETED
                         )
                         if queue_task in done:
-                            text = queue_task.result()
-                            if text:
-                                yield TextDelta(text)
-                            queue_task = asyncio.create_task(text_queue.get())
+                            yield queue_task.result()
+                            queue_task = asyncio.create_task(event_queue.get())
                         if prompt_task in done:
                             await asyncio.sleep(0)
-                            while not text_queue.empty():
-                                text = text_queue.get_nowait()
-                                if text:
-                                    yield TextDelta(text)
+                            while True:
+                                if queue_task.done():
+                                    yield queue_task.result()
+                                    queue_task = asyncio.create_task(event_queue.get())
+                                while not event_queue.empty():
+                                    yield event_queue.get_nowait()
+                                if callbacks.pending_updates == 0:
+                                    if queue_task.done():
+                                        continue
+                                    break
+                                await callbacks.updates_idle.wait()
+                            await callbacks.wait_for_updates()
                             result = await prompt_task
                             reason = getattr(result.stop_reason, "value", result.stop_reason)
                             yield GenerationCompleted(str(reason))
@@ -1086,15 +1219,25 @@ class AcpWorker:
             finally:
                 async def cleanup_stream() -> None:
                     callbacks.text_queue = None
+                    callbacks.event_queue = previous_event_queue
                     await _cancel_and_consume_tasks(queue_task, prompt_task)
+                    try:
+                        await callbacks.wait_for_updates()
+                    except ValueError:
+                        pass
+                    callbacks.observer_context = previous_context
+                    callbacks.operation_task = previous_operation_task
                     if not completed and not reusable_validation_failure:
                         await self._mark_unusable()
 
                 await _finish_cleanup(cleanup_stream())
 
-    async def _generate_session(self, request: GenerationRequest) -> GenerationResponse:
+    async def _generate_session(
+        self,
+        request: GenerationRequest,
+        callbacks: _ClientCallbacks,
+    ) -> GenerationResponse:
         connection = self._require_connection()
-        callbacks = self._require_callbacks()
         session = await _owned_new_session(connection, self._client._cwd)
         await self._client._apply_session_options(connection, callbacks, session, request)
         attempt_count = 0
@@ -1114,6 +1257,7 @@ class AcpWorker:
                 session.session_id,
             )
             await asyncio.sleep(0)
+            await callbacks.wait_for_updates()
             reason = getattr(result.stop_reason, "value", result.stop_reason)
             return GenerationResponse(
                 **_response_fields(attempt_request, "".join(callbacks.text_parts), str(reason))
@@ -1300,6 +1444,52 @@ def _discovery_from_session(client: AcpClient, session: acp.NewSessionResponse) 
             )
             seen_categories.add(category)
     return AcpDiscovery(models, modes, efforts, tuple(selectors))
+
+
+def _session_update_json(update: object) -> Mapping[str, object]:
+    if hasattr(update, "model_dump"):
+        payload = update.model_dump(  # type: ignore[attr-defined]
+            mode="json", by_alias=True, exclude_unset=True
+        )
+    elif isinstance(update, Mapping):
+        payload = dict(update)
+    else:
+        raise ValueError("Unsupported ACP session update value.")
+    if not isinstance(payload, Mapping) or not all(isinstance(key, str) for key in payload):
+        raise ValueError("ACP session update must be a JSON object.")
+    try:
+        snapshot = json.loads(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("ACP session update is not JSON-safe.") from error
+    if not isinstance(snapshot, dict):
+        raise ValueError("ACP session update must be a JSON object.")
+    return snapshot
+
+
+def _observe_raw_session_updates(connection: acp.Agent, callbacks: _ClientCallbacks) -> bool:
+    raw_connection = getattr(connection, "_conn", None)
+    add_observer = getattr(raw_connection, "add_observer", None)
+    if not callable(add_observer):
+        return False
+
+    async def forward_unknown(event: StreamEvent) -> None:
+        if event.direction is not StreamDirection.INCOMING:
+            return
+        message = event.message
+        params = message.get("params")
+        if message.get("method") != "session/update" or not isinstance(params, Mapping):
+            return
+        session_id = params.get("sessionId")
+        update = params.get("update")
+        if not isinstance(session_id, str) or not isinstance(update, Mapping):
+            return
+        update_kind = update.get("sessionUpdate")
+        if not isinstance(update_kind, str):
+            return
+        await callbacks.forward_raw_session_update(session_id, update)
+
+    add_observer(forward_unknown)
+    return True
 
 
 async def _owned_prompt(
