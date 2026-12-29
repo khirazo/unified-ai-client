@@ -195,6 +195,18 @@ async with AcpClient(
 
 worker上の`discover()`は同じプロセスと接続を使い、独立したsessionからmodel、mode、effortを取得します。`AcpClient.discover()`と同じ`AcpDiscovery`を返します。
 
+既存の`AcpDiscovery.models`、`modes`、`efforts`と`AcpOption(value, display_name)`はそのまま使えます。詳細は追加された`selectors`から取得できます。各selectorはcategory、情報源、ACPの`config_id`、selector／選択肢の説明、選択肢の順序とgroup ID／name、agentが報告したcurrent value、availabilityを持ちます。`UNREPORTED`はcategory自体が報告されなかった状態で、空の`options`を持つ`AVAILABLE`とは異なります。未知のconfig categoryも保持し、先頭の選択肢をcurrent valueと推測しません。
+
+```python
+async with AcpClient(["agent-command", "acp"], cwd=".") as client:
+    discovery = await client.discover()
+    for selector in discovery.selectors:
+        print(selector.category, selector.source, selector.config_id)
+        print(selector.availability, selector.current_value, selector.current_value_reported)
+        for choice in selector.options:
+            print(choice.value, choice.display_name, choice.description, choice.group_name)
+```
+
 ```python
 from unified_ai_client import GenerationRequest, Message
 from unified_ai_client.providers import AcpClient
@@ -209,6 +221,27 @@ async with AcpClient(["agent-command", "acp"], cwd=".") as client:
 ```
 
 workerの操作がtimeout、cancel、ACP transport failureになった場合、接続を安全に再利用できないためworkerを閉じます。親`AcpClient`を閉じると、実行中のworker操作もcancelして回収した後にprocess treeを終了します。
+
+`AcpClient`には任意のasync `permission_observer(event)`と文字列の`permission_observer_context`を指定できます。observerにはpolicy、`CANCELLED`／`SELECTED`の結果、選択した場合のoption kind、呼び出し側contextだけを含む`AcpPermissionDecision`がpermission requestごとに1回渡されます。tool名、引数、option ID、session ID、ACP payloadは渡しません。observerの例外やobserver自身のcancelはpermission応答を変えず、operation自体のcancelは引き続き伝播します。応答を返す前にobserverをawaitするため、その待ち時間はoperation timeoutに含まれます。同一operation内ではACP callbackの順に呼ばれ、workerをまたぐ順序は保証しません。observerを指定しない場合は既定のpermission動作を保ち、event生成や追加awaitは発生しません。
+
+```python
+from unified_ai_client.providers import AcpClient, AcpPermissionDecision
+
+async def record_permission(event: AcpPermissionDecision) -> None:
+    await diagnostics.record(
+        context=event.observer_context,
+        policy=event.policy.value,
+        outcome=event.outcome.value,
+        option_kind=event.option_kind,
+    )
+
+client = AcpClient(
+    ["agent-command", "acp"],
+    cwd=".",
+    permission_observer=record_permission,
+    permission_observer_context="request-42/runner-3",
+)
+```
 
 ## SIWCでサインインする
 
@@ -286,6 +319,8 @@ if response.tool_calls:
 共通の値型とエラーは`unified_ai_client`からimportします。具体的なクライアントは`unified_ai_client.providers`から、`BackendProfile`、`ProviderClient`、`load_profile()`、`load_profiles()`、`create_client()`は`unified_ai_client.config`からimportします。
 
 公開エラーには`ConfigurationError`、`AuthenticationError`、`UnsupportedFeatureError`、`ProviderRefusalError`、`ProviderError`、`StructuredOutputValidationError`があります。これらはすべて`ClientError`を継承します。エラーメッセージには資格情報やraw provider response bodyを含めない設計ですが、アプリ側でもprompt、応答、アカウント情報のログ出力に注意してください。
+
+ACP専用例外は既存の汎用例外を継承するため、従来のcatchはそのまま使えます。`AcpAuthenticationError`、`AcpProviderError`、`AcpUnsupportedFeatureError`、`AcpConfigurationError`は安定した`AcpErrorCode`を公開し、必要な型では`worker_disposition`も示します。主なcodeは`AUTHENTICATION_REQUIRED`、`TIMEOUT`、`TRANSPORT_CLOSED`、`INVALID_RESPONSE`、`AGENT_REJECTED`、selector別の`*_UNAVAILABLE`、`SELECTION_UNCONFIRMED`、`CONFIGURATION_CONFLICT`、`UNSUPPORTED_FEATURE`です。`REUSABLE`はローカルselector検証でworkerの接続状態を変更せず失敗した場合、`CLOSED`はworkerを閉じた場合を示します。判定にはmessage文字列ではなくcodeを使ってください。`asyncio.CancelledError`は引き続きcancelとして伝播し、ACP error codeは持ちません。他providerの例外契約は変更しません。
 
 ライブラリーが作成したHTTPやACPリソースは`async with`を抜けると閉じられます。呼び出し側から注入した`httpx.AsyncClient`は呼び出し側が所有します。キャンセル時はリクエストtaskをキャンセルしてからクライアントのコンテキストを抜け、後処理を完了させてください。
 
