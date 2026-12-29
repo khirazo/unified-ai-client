@@ -380,12 +380,12 @@ class AcpClient:
         mode: str | None = None,
         effort: str | None = None,
         router_model: str | None = None,
-        stderr_mode: AcpStderrMode = AcpStderrMode.DEVNULL,
         permission_policy: AcpPermissionPolicy = AcpPermissionPolicy.DENY,
         permission_observer: AcpPermissionObserver | None = None,
         permission_observer_context: str | None = None,
         timeout_seconds: float = 300.0,
         json_schema_max_retries: int = 2,
+        stderr_mode: AcpStderrMode = AcpStderrMode.DEVNULL,
     ) -> None:
         if not isinstance(command, list) or not command or not all(
             isinstance(part, str) and part for part in command
