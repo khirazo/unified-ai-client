@@ -1,0 +1,32 @@
+name: macOS unit tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: macOS Apple Silicon unit tests
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300ba3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+
+      - name: Verify Apple Silicon runner
+        run: |
+          test "$(uname -m)" = "arm64"
+          uname -a
+
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Run non-integration unit tests
+        run: uv run --locked -- pytest tests/ -v -m "not integration"
