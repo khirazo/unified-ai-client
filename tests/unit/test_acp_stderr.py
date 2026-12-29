@@ -1,6 +1,7 @@
 """Stderr forwarding behavior for ACP subprocess transports."""
 
 import asyncio
+import inspect
 from contextlib import asynccontextmanager
 
 import pytest
@@ -86,3 +87,10 @@ async def test_agent_transport_defaults_to_discarding_stderr(monkeypatch, tmp_pa
 async def test_agent_transport_rejects_invalid_stderr_mode(tmp_path):
     with pytest.raises(ConfigurationError, match="stderr_mode"):
         AcpClient(["fake-agent"], cwd=tmp_path, stderr_mode="inherit-ish")
+
+def test_stderr_mode_is_appended_to_keyword_only_constructor_parameters() -> None:
+    parameters = list(inspect.signature(AcpClient.__init__).parameters)
+
+    assert parameters[-1] == "stderr_mode"
+    assert parameters[-2:] == ["json_schema_max_retries", "stderr_mode"]
+    assert parameters[parameters.index("permission_policy") + 1] == "permission_observer"
