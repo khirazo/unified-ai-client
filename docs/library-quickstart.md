@@ -107,7 +107,9 @@ async with client:
 
 ACP profiles may set `mode`, `effort`, `router_model`, `permission_policy`, and an `env` mapping. `permission_policy` accepts `"deny"` (the default) or `"allow_once"`. The adapter checks each selected session value against the agent's options before prompting. `router_model` is only valid when the agent advertises no selectable model; the request model must equal that alias. Keep secrets in the inherited process environment instead of TOML `env` values.
 
-Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value`, `display_name`, optional `description`, and optional group metadata. Effort and mode methods return strings for SIWC/OpenAI-compatible adapters and `AcpOption` values for ACP. Unsupported categories raise `UnsupportedFeatureError`. SIWC effort values are static candidates, so a model may reject a listed value. Client-level ACP discovery uses a temporary process; worker-level discovery reuses the worker process and connection while opening an isolated session. When the ACP client has a configured mode, both discovery methods apply and confirm it before returning selectors because a mode can change the available models or efforts.
+Provider adapters expose async `list_models()`, `list_efforts()`, and `list_modes()` methods where the provider has that information. OpenAI-compatible and SIWC expose their model catalogs; ACP options come from an initialized session. Each method returns immutable tuples. `OpenAICompatibleModel` has `model_id` and optional `owned_by`; `SIWCModel` has `slug` and `display_name`; ACP returns `AcpOption` values with `value`, `display_name`, optional `description`, and optional group metadata. SIWC effort values are static candidates, so a model may reject a listed value. OpenAI-compatible `list_efforts()` remains unsupported for generic capability discovery; use `list_effort_candidates()` for LM Studio values or fallback suggestions. Client-level ACP discovery uses a temporary process; worker-level discovery reuses the worker process and connection while opening an isolated session. When the ACP client has a configured mode, both discovery methods apply and confirm it before returning selectors because a mode can change the available models or efforts.
+
+OpenAI-compatible clients also expose `list_effort_candidates(model_id)`. It first reads LM Studio's native `/api/v1/models` catalog and returns that model's `capabilities.reasoning.allowed_options` with source `lm_studio`. If the native endpoint is unavailable, malformed, or has no reasoning metadata for the model, it returns the common values `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` with source `fallback`. Fallback values are suggestions, not a model capability claim.
 
 ```python
 from unified_ai_client.providers import AcpClient, OpenAICompatibleClient, SIWCResponsesClient
@@ -115,6 +117,8 @@ from unified_ai_client.providers import AcpClient, OpenAICompatibleClient, SIWCR
 async with OpenAICompatibleClient("http://localhost:1234/v1") as client:
     models = await client.list_models()
     model_ids = [item.model_id for item in models]
+    candidates = await client.list_effort_candidates(model_ids[0])
+    print(candidates.source, candidates.values)
 
 async with AcpClient(["agent-command", "acp"], cwd=".") as client:
     options = await client.discover()
@@ -126,6 +130,18 @@ async with AcpClient(["agent-command", "acp"], cwd=".") as client:
 async with SIWCResponsesClient(auth) as client:
     account_models = await client.list_models()
     effort_candidates = await client.list_efforts()
+```
+
+To send an OpenAI-compatible chat effort, configure the endpoint's request field explicitly. The adapter sends the selected value without changing it; model or endpoint rejection is returned as a provider error.
+
+```python
+async with OpenAICompatibleClient(
+    "http://localhost:1234/v1",
+    effort_field="reasoning_effort",
+) as client:
+    response = await client.generate(
+        GenerationRequest("model-id", (Message("user", "Say hello."),), effort="high")
+    )
 ```
 
 In the compatibility projection, `None` means the agent did not report that category; an empty tuple can represent a reported selector with no choices. `list_models()`, `list_modes()`, or `list_efforts()` raises `UnsupportedFeatureError` only when the category is absent. A client created by `create_client(profile)` exposes the same `list_models()`, `list_efforts()`, and `list_modes()` methods through the `ProviderClient` protocol. The item types remain provider-specific as shown above; use the profile's `provider` value or `isinstance()` checks when the application needs fields such as `model_id` or `display_name`.

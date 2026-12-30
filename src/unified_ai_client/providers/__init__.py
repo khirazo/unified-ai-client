@@ -22,7 +22,11 @@ from unified_ai_client.providers.acp import (
     AcpWorkerDisposition,
     AcpUnsupportedFeatureError,
 )
-from unified_ai_client.providers.openai_compatible import OpenAICompatibleClient, OpenAICompatibleModel
+from unified_ai_client.providers.openai_compatible import (
+    EffortCandidates,
+    OpenAICompatibleClient,
+    OpenAICompatibleModel,
+)
 from unified_ai_client.providers.siwc import SIWCModel, SIWCResponsesClient
 from unified_ai_client.providers.siwc_auth import Credentials, SIWCAuthenticator
 
@@ -48,6 +52,7 @@ __all__ = [
     "AcpWorkerDisposition",
     "AcpUnsupportedFeatureError",
     "Credentials",
+    "EffortCandidates",
     "OpenAICompatibleClient",
     "OpenAICompatibleModel",
     "SIWCAuthenticator",
