@@ -8,6 +8,8 @@ Pythonからのimport名は`unified_ai_client`です。アプリ側で設定を�
 
 ## インストール
 
+Python 3.11以上が必要です。
+
 次のコマンドは、このリポジトリ自体を開発するためのものです。別のアプリに依存関係として追加するコマンドではありません。
 
 ```bash
@@ -72,7 +74,7 @@ APIキーは環境変数などから読み込み、TOMLへ直接保存しない�
 
 | プロバイダー | 生成 | ストリーミング | モデル探索 | effort / mode探索 | アプリケーションツール呼び出し |
 | --- | --- | --- | --- | --- | --- |
-| OpenAI互換ChatおよびText Completions | 対応 | 対応 | endpointの`/models` | 共通形式は未対応 | Chatのみ。非ストリーミングで応答あたり1件 |
+| OpenAI互換ChatおよびText Completions | 対応 | 対応 | endpointの`/models` | ChatではLM Studio候補または共通候補。送信には`effort_field`の設定が必要。modeは未対応 | Chatのみ。非ストリーミングで応答あたり1件 |
 | ACPエージェント | 対応 | テキストリクエストに対応 | session options | session options | 対応。ツール実行はアプリ側 |
 | SIWC Responses | 対応 | 対応 | アカウントで利用可能なモデル | effort候補。modeは未対応 | 非ストリーミングで応答あたり1件 |
 
@@ -85,7 +87,12 @@ APIキーは環境変数などから読み込み、TOMLへ直接保存しない�
 ```bash
 uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Say hello."
 uv run unified-ai-client list models --config unified-ai-client.toml --profile local
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a greeting:"
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "<application prompt>" --stream --max-tokens 128 --stop "<application stop sequence>"
+uv run unified-ai-client worker --config unified-ai-client.toml --profile codex --prompt "First independent request." --prompt "Second independent request."
 ```
+
+`complete`はOpenAI互換のraw-prompt `/completions` APIを呼び出します。`--temperature`、`--max-tokens`、複数指定できる`--stop`を使えます。`worker`は1つのプロセスと接続を再利用し、promptごとに新しいACP sessionを開始します。
 
 [`unified-ai-client.example.toml`](unified-ai-client.example.toml)を参考にしてください。APIキーは`api_key_env`で指定した環境変数に設定します。
 

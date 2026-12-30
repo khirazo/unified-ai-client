@@ -59,10 +59,17 @@ uv add git+https://github.com/khirazo/unified-ai-client --tag v0.1.0
 ```bash
 uv sync --extra siwc
 uv run unified-ai-client ask --config unified-ai-client.toml --profile local --prompt "Reply with a short greeting."
+uv run unified-ai-client ask --config unified-ai-client.toml --profile codex --prompt "Summarize this workspace." --stream
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "Write a short greeting:"
+uv run unified-ai-client complete --config unified-ai-client.toml --profile local --prompt "<application prompt>" --stream --max-tokens 128 --stop "<application stop sequence>"
+uv run unified-ai-client worker --config unified-ai-client.toml --profile codex --prompt "First independent request." --prompt "Second independent request."
 uv run unified-ai-client list models --config unified-ai-client.toml --profile local
+uv run --extra siwc unified-ai-client list efforts --config unified-ai-client.toml --profile chatgpt
 ```
 
 OpenAI互換APIキーは`api_key_env`で指定した環境変数から読み込みます。SIWCは初回にシステムブラウザーを開き、トークンを対応OSの資格情報マネージャーへ保存します。CLIは応答テキストを標準出力へ、安全なエラーを標準エラーへ出します。アプリケーションツール呼び出しはCLIでは有効になりません。
+
+`complete`はraw promptでOpenAI互換の`/completions` endpointを試すコマンドです。`--temperature`、`--max-tokens`、複数指定できる`--stop`を使えます。専用モデルでは、利用側アプリと同じprompt形式やstop sequenceを指定してください。`worker`はACP profileで複数のpromptを新しいsessionへ順番に送り、1つのプロセスと接続を再利用します。
 
 ## プロファイルをアプリから使う
 
@@ -130,6 +137,31 @@ async def generate() -> str:
 APIキーが必要なendpointでのみ設定します。アダプターはキーをログや例外へ出力せず、providerの応答本文もエラーに含めません。
 
 Chat Completionsでは`temperature`、`max_tokens`、`stop`を指定できます。これらを転送するのはOpenAI互換アダプターだけです。ACPとSIWCは未対応として明示的に拒否します。
+
+OpenAI互換クライアントの`list_efforts()`は、provider共通の候補一覧を提供しないため未対応です。代わりに`list_effort_candidates(model_id)`を使うと、LM Studioのnative `/api/v1/models`から対象モデルの`capabilities.reasoning.allowed_options`を取得できます。候補の出典は`lm_studio`です。endpointが利用できない、応答が不正、対象モデルのreasoning情報や選択肢がない場合は、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`を`fallback`として返します。fallbackは候補の提案であり、モデルが受け付ける保証ではありません。
+
+OpenAI互換Chatへeffortを送るには、endpointに合わせて`effort_field`を`reasoning_effort`または`effort`に設定します。設定しない場合、`GenerationRequest.effort`を指定したリクエストは送信前に`UnsupportedFeatureError`になります。設定した場合は選択値を変更せず送信し、providerまたはモデルが拒否したときはprovider errorを返します。
+
+```python
+from unified_ai_client import GenerationRequest, Message
+from unified_ai_client.providers import OpenAICompatibleClient
+
+async with OpenAICompatibleClient(
+    "http://localhost:1234/v1",
+    effort_field="reasoning_effort",
+) as client:
+    models = await client.list_models()
+    candidates = await client.list_effort_candidates(models[0].model_id)
+    print(candidates.source, candidates.values)
+
+    response = await client.generate(
+        GenerationRequest(
+            models[0].model_id,
+            (Message("user", "短い挨拶を書いてください。"),),
+            effort="high",
+        )
+    )
+```
 
 ## OpenAI互換Text Completionsを使う
 
