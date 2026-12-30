@@ -167,6 +167,14 @@ def test_openai_compatible_client_rejects_invalid_json_schema_retry_limit() -> N
         )
 
 
+def test_openai_compatible_client_rejects_invalid_effort_field() -> None:
+    with pytest.raises(ValueError, match="effort_field"):
+        OpenAICompatibleClient(
+            "https://provider.example/v1",
+            effort_field="reasoning",  # type: ignore[arg-type]
+        )
+
+
 @pytest.mark.asyncio
 async def test_stream_rejects_schema_request_before_opening_http_request() -> None:
     request_started = False
@@ -186,7 +194,66 @@ async def test_stream_rejects_schema_request_before_opening_http_request() -> No
 
 
 @pytest.mark.asyncio
-async def test_openai_adapter_rejects_common_effort_before_http_request() -> None:
+async def test_openai_adapter_sends_configured_effort_field() -> None:
+    request_body: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request_body.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Hello."}, "finish_reason": "stop"}]},
+        )
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Say hello."),),
+        effort="high",
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient(
+        "https://provider.example/v1",
+        effort_field="reasoning_effort",
+        http_client=http_client,
+    ) as client:
+        await client.generate(request)
+
+    assert request_body["reasoning_effort"] == "high"
+    assert "effort" not in request_body
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_reports_effort_rejection_without_retrying() -> None:
+    request_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request_bodies.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {"message": "Unsupported effort value."}})
+
+    request = GenerationRequest(
+        model="test-model",
+        messages=(Message("user", "Say hello."),),
+        effort="xhigh",
+    )
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient(
+        "https://provider.example/v1",
+        effort_field="reasoning_effort",
+        http_client=http_client,
+    ) as client:
+        with pytest.raises(ProviderError, match="HTTP 400") as exc_info:
+            await client.generate(request)
+
+    assert exc_info.value.status_code == 400
+    assert request_bodies == [{
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "stream": False,
+        "reasoning_effort": "xhigh",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_openai_adapter_requires_effort_field_when_effort_is_selected() -> None:
     request_started = False
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -201,10 +268,53 @@ async def test_openai_adapter_rejects_common_effort_before_http_request() -> Non
     )
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
-        with pytest.raises(UnsupportedFeatureError, match="common effort"):
+        with pytest.raises(UnsupportedFeatureError, match="effort_field"):
             await client.generate(request)
 
     assert not request_started
+
+
+@pytest.mark.asyncio
+async def test_list_effort_candidates_reads_lm_studio_model_reasoning_options() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "key": "model-a",
+                        "capabilities": {
+                            "reasoning": {
+                                "allowed_options": ["off", "low", "high"],
+                                "default": "low",
+                            }
+                        },
+                    }
+                ]
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("http://localhost:1234/v1", http_client=http_client) as client:
+        candidates = await client.list_effort_candidates("model-a")
+
+    assert candidates.values == ("off", "low", "high")
+    assert candidates.source == "lm_studio"
+
+
+@pytest.mark.asyncio
+async def test_list_effort_candidates_falls_back_when_lm_studio_endpoint_is_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/models"
+        return httpx.Response(404, json={"error": "not found"})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("https://provider.example/v1", http_client=http_client) as client:
+        candidates = await client.list_effort_candidates("model-a")
+
+    assert candidates.values == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    assert candidates.source == "fallback"
 
 
 @pytest.mark.asyncio

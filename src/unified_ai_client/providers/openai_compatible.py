@@ -4,6 +4,7 @@ import json
 import math
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,6 +40,18 @@ class OpenAICompatibleModel:
     owned_by: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class EffortCandidates:
+    """Possible effort values and the source that provided them."""
+
+    values: tuple[str, ...]
+    source: Literal["lm_studio", "fallback"]
+
+
+_FALLBACK_EFFORT_CANDIDATES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_CANDIDATE_TIMEOUT_SECONDS = 5.0
+
+
 class OpenAICompatibleClient:
     """Generate text using a caller-configured OpenAI-compatible endpoint."""
 
@@ -47,6 +60,7 @@ class OpenAICompatibleClient:
         base_url: str,
         *,
         api_key: str | None = None,
+        effort_field: Literal["reasoning_effort", "effort"] | None = None,
         timeout_seconds: float = 120.0,
         http_client: httpx.AsyncClient | None = None,
         json_schema_max_retries: int = 2,
@@ -57,12 +71,15 @@ class OpenAICompatibleClient:
             raise ConfigurationError("base_url must be an absolute HTTP or HTTPS URL.")
         if parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
             raise ConfigurationError("base_url must not contain credentials, a query, or a fragment.")
+        if effort_field is not None and effort_field not in {"reasoning_effort", "effort"}:
+            raise ConfigurationError("effort_field must be 'reasoning_effort', 'effort', or None.")
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ConfigurationError("timeout_seconds must be a finite positive number.")
         validate_repair_limit(json_schema_max_retries, setting_name="json_schema_max_retries")
 
         self._base_url = normalized_url
         self._api_key = api_key
+        self._effort_field = effort_field
         self._json_schema_max_retries = json_schema_max_retries
         self._http_client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
@@ -128,6 +145,52 @@ class OpenAICompatibleClient:
         raise UnsupportedFeatureError(
             "The OpenAI-compatible adapter does not define a common effort catalog."
         )
+
+    async def list_effort_candidates(self, model_id: str) -> EffortCandidates:
+        """Return LM Studio model options or common fallback candidates.
+
+        The LM Studio endpoint is provider-specific and is not part of the OpenAI-compatible
+        API. Any unavailable or unrecognized response falls back to values that may be accepted
+        by some compatible endpoints; the fallback does not claim model support.
+        """
+        self._ensure_open()
+        model_id = model_id.strip()
+        if not model_id:
+            raise ConfigurationError("model_id must not be empty.")
+
+        root_url = self._base_url[:-3] if self._base_url.endswith("/v1") else self._base_url
+        try:
+            response = await self._http_client.get(
+                f"{root_url}/api/v1/models",
+                headers=self._headers(),
+                timeout=_EFFORT_CANDIDATE_TIMEOUT_SECONDS,
+            )
+        except httpx.RequestError:
+            return EffortCandidates(_FALLBACK_EFFORT_CANDIDATES, "fallback")
+
+        if response.status_code >= 400:
+            return EffortCandidates(_FALLBACK_EFFORT_CANDIDATES, "fallback")
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError):
+            return EffortCandidates(_FALLBACK_EFFORT_CANDIDATES, "fallback")
+        models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            return EffortCandidates(_FALLBACK_EFFORT_CANDIDATES, "fallback")
+
+        for model in models:
+            if not isinstance(model, dict) or model.get("key") != model_id:
+                continue
+            capabilities = model.get("capabilities")
+            reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+            allowed_options = reasoning.get("allowed_options") if isinstance(reasoning, dict) else None
+            if isinstance(allowed_options, list) and all(
+                isinstance(option, str) and option for option in allowed_options
+            ):
+                return EffortCandidates(tuple(allowed_options), "lm_studio")
+            break
+
+        return EffortCandidates(_FALLBACK_EFFORT_CANDIDATES, "fallback")
 
     async def list_modes(self) -> tuple[str, ...]:
         """Reject mode discovery because compatible endpoints have no common modes API."""
@@ -339,13 +402,15 @@ class OpenAICompatibleClient:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
-    @staticmethod
-    def _request_body(request: GenerationRequest, *, stream: bool) -> dict[str, object]:
+    def _request_body(self, request: GenerationRequest, *, stream: bool) -> dict[str, object]:
         body: dict[str, object] = {
             "model": request.model,
-            "messages": [OpenAICompatibleClient._message_body(message) for message in request.messages],
+            "messages": [self._message_body(message) for message in request.messages],
             "stream": stream,
         }
+        if request.effort is not None:
+            assert self._effort_field is not None
+            body[self._effort_field] = request.effort
         if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.max_tokens is not None:
@@ -535,9 +600,8 @@ class OpenAICompatibleClient:
         if self._closed:
             raise ConfigurationError("The OpenAI-compatible client is closed.")
 
-    @staticmethod
-    def _ensure_request_supported(request: GenerationRequest) -> None:
-        if request.effort is not None:
+    def _ensure_request_supported(self, request: GenerationRequest) -> None:
+        if request.effort is not None and self._effort_field is None:
             raise UnsupportedFeatureError(
-                "The OpenAI-compatible adapter does not support a common effort setting."
+                "OpenAI-compatible effort requires an explicit effort_field setting."
             )

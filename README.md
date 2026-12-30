@@ -71,7 +71,7 @@ The [library quickstart](docs/library-quickstart.md) documents both paths, gener
 
 | Provider | Generation | Streaming | Model discovery | Effort and mode discovery | Application tool calls |
 | --- | --- | --- | --- | --- | --- |
-| OpenAI-compatible Chat and Text Completions | Yes | Yes | Endpoint `/models` route | Explicitly unsupported | Chat only; non-streaming, one call per response |
+| OpenAI-compatible Chat and Text Completions | Yes | Yes | Endpoint `/models` route | LM Studio candidates or common fallback for Chat; effort field must be configured. Modes unsupported. | Chat only; non-streaming, one call per response |
 | ACP agent | Yes | Text requests | Session options | Session options | Yes; application executes tools |
 | SIWC Responses | Yes | Yes | Account-visible models | Known effort candidates; modes unsupported | Yes; non-streaming, one call per response |
 
