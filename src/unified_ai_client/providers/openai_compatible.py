@@ -184,7 +184,7 @@ class OpenAICompatibleClient:
             capabilities = model.get("capabilities")
             reasoning = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
             allowed_options = reasoning.get("allowed_options") if isinstance(reasoning, dict) else None
-            if isinstance(allowed_options, list) and all(
+            if isinstance(allowed_options, list) and allowed_options and all(
                 isinstance(option, str) and option for option in allowed_options
             ):
                 return EffortCandidates(tuple(allowed_options), "lm_studio")

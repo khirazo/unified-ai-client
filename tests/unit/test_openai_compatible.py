@@ -318,6 +318,30 @@ async def test_list_effort_candidates_falls_back_when_lm_studio_endpoint_is_unav
 
 
 @pytest.mark.asyncio
+async def test_list_effort_candidates_falls_back_when_lm_studio_options_are_empty() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "key": "model-a",
+                        "capabilities": {"reasoning": {"allowed_options": []}},
+                    }
+                ]
+            },
+        )
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleClient("http://localhost:1234/v1", http_client=http_client) as client:
+        candidates = await client.list_effort_candidates("model-a")
+
+    assert candidates.values == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    assert candidates.source == "fallback"
+
+
+@pytest.mark.asyncio
 async def test_openai_adapter_sends_tools_and_returns_validated_tool_call() -> None:
     request_body: dict[str, object] = {}
 
